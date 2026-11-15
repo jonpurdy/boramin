@@ -70,7 +70,7 @@ struct BrowserEntry: Identifiable {
     }
     var duration: Double? = nil
     var progress: PlaybackProgress? = nil
-    var playbackRoute: PlaybackRoute? = nil
+    var codecs: MediaCodecs? = nil
     var displayName: String { progress.map { "\($0.prefix) \(name)" } ?? name }
     var durationText: String? {
         guard let value = duration ?? progress?.duration, value.isFinite, value > 0, value < Double(Int.max) else { return nil }
@@ -81,10 +81,8 @@ struct BrowserEntry: Identifiable {
         let sizeText = ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
         return durationText.map { "\($0) · \(sizeText)" } ?? sizeText
     }
-    func playbackDetails(alwaysUseAether: Bool) -> String {
-        guard let playbackRoute else { return sizeAndDuration }
-        let route = alwaysUseAether && playbackRoute == .avPlayer ? .aether : playbackRoute
-        return "\(route.rawValue) · \(sizeAndDuration)"
+    var playbackDetails: String {
+        codecs?.listText.map { "\($0) · \(sizeAndDuration)" } ?? sizeAndDuration
     }
     var playable: Bool { ["mp4", "m4v", "mov", "mkv", "webm", "avi", "ts", "m2ts", "mts", "mpg", "mpeg", "vob", "wmv", "asf", "flv", "ogv", "ogg", "rm", "rmvb", "3gp", "3g2"].contains((name as NSString).pathExtension.lowercased()) }
 }

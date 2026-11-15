@@ -77,12 +77,14 @@ final class AetherMKVPlayback {
             .contains { codec.contains($0) }
     }
     let info: MediaInfo
+    let codecs: MediaCodecs
     let styledSubtitles: StyledASSCoordinator?
     var onItemChanged: ((AVPlayer, AVPlayerItem) -> Void)?
     private var itemSubscription: AnyCancellable?
     private var stopped = false
-    init(engine: AetherEngine, info: MediaInfo, enableStyledSubtitles: Bool = false) {
+    init(engine: AetherEngine, info: MediaInfo, enableStyledSubtitles: Bool = false, codecs: MediaCodecs? = nil) {
         self.engine = engine; self.info = info
+        self.codecs = codecs ?? info.codecs
         styledSubtitles = enableStyledSubtitles ? StyledASSCoordinator(engine: engine) : nil
         itemSubscription = engine.$currentAVPlayerItem.dropFirst().sink { [weak self] item in
             guard let self, let item, let player = self.engine.currentAVPlayer else { return }
@@ -174,7 +176,9 @@ final class AetherMKVPlayback {
                 default: break
                 }
                 print("BORAMIN_AETHER loaded native=\(engine.currentAVPlayer != nil)")
-                return AetherMKVPlayback(engine: engine, info: info, enableStyledSubtitles: styled)
+                let codecs = MediaCodecs(video: MediaCodecs.label(probe.videoCodecName),
+                                         audio: MediaCodecs.label((probe.audioTracks.first(where: { $0.isDefault }) ?? probe.audioTracks.first)?.codec))
+                return AetherMKVPlayback(engine: engine, info: info, enableStyledSubtitles: styled, codecs: codecs)
             } catch { engine.stop(); throw error }
         } onCancel: {
             source.cancellation.cancel()

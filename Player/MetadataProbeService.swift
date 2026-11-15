@@ -12,11 +12,11 @@ private final class MetadataConnectionResult: @unchecked Sendable {
 enum MetadataProbeService {
     private static let queue = DispatchQueue(label: "BoraMin.metadataProbe", qos: .utility)
 
-    static func inspect(session: RemoteSession, path: String, size: Int64, fileExtension: String,
-                        shareToConnect: String? = nil, cancellation flag: CancellationFlag) async -> (Double?, PlaybackRoute?) {
+    static func inspect(session: RemoteSession, path: String, size: Int64,
+                        shareToConnect: String? = nil, cancellation flag: CancellationFlag) async -> (Double?, MediaCodecs?) {
         if let client = session.smb {
             // Preserve SMB's serialized connection setup and flag-based cancellation.
-            return await inspectSMB(client: client, path: path, size: size, fileExtension: fileExtension,
+            return await inspectSMB(client: client, path: path, size: size,
                 shareToConnect: shareToConnect, cancellation: flag)
         }
         return await withTaskCancellationHandler {
@@ -25,8 +25,8 @@ enum MetadataProbeService {
                 let source = try await session.openFile(path: path, size: size, cancellation: flag)
                 let result = await withCheckedContinuation { continuation in
                     queue.async {
-                        guard !flag.cancelled else { continuation.resume(returning: (nil as Double?, nil as PlaybackRoute?)); return }
-                        continuation.resume(returning: inspectMetadata(source: source, fileExtension: fileExtension))
+                        guard !flag.cancelled else { continuation.resume(returning: (nil as Double?, nil as MediaCodecs?)); return }
+                        continuation.resume(returning: inspectMetadata(source: source))
                     }
                 }
                 if shareToConnect != nil { await session.disconnect() }
@@ -38,8 +38,8 @@ enum MetadataProbeService {
         } onCancel: { flag.cancel() }
     }
 
-    private static func inspectSMB(client: SMB2Manager, path: String, size: Int64, fileExtension: String,
-                        shareToConnect: String? = nil, cancellation flag: CancellationFlag) async -> (Double?, PlaybackRoute?) {
+    private static func inspectSMB(client: SMB2Manager, path: String, size: Int64,
+                        shareToConnect: String? = nil, cancellation flag: CancellationFlag) async -> (Double?, MediaCodecs?) {
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 queue.async {
@@ -58,7 +58,7 @@ enum MetadataProbeService {
                         guard outcome.error == nil, !flag.cancelled else { continuation.resume(returning: (nil, nil)); return }
                     }
                     let source = CachedRemoteFile(client: client, path: path, size: size, cancellation: flag)
-                    continuation.resume(returning: inspectMetadata(source: source, fileExtension: fileExtension))
+                    continuation.resume(returning: inspectMetadata(source: source))
                 }
             }
         } onCancel: { flag.cancel() }
@@ -85,18 +85,19 @@ enum MetadataProbeService {
         } onCancel: { flag.cancel() }
     }
 
-    private static func inspectMetadata(source: CachedRemoteFile, fileExtension: String) -> (Double?, PlaybackRoute?) {
+    private static func inspectMetadata(source: CachedRemoteFile) -> (Double?, MediaCodecs?) {
         var info = MediaInfo(), error = [CChar](repeating: 0, count: 512)
         if let reader = media_open_io(source.makeIO(), &info, &error, error.count) {
             media_close(reader)
-            return (info.duration, PlaybackRoute.expected(fileExtension: fileExtension, vp9: info.vp9 != 0))
+            return (info.duration, info.codecs)
         }
         #if canImport(AetherEngine)
         if !source.cancellation.cancelled {
             let reader = AetherFileReader(source: source)
             defer { reader.close() }
             if let probe = try? AetherEngine.probe(source: .custom(reader, formatHint: nil)) {
-                return (probe.durationSeconds, PlaybackRoute.expected(fileExtension: fileExtension, vp9: probe.videoCodecName == "vp9"))
+                return (probe.durationSeconds, MediaCodecs(video: MediaCodecs.label(probe.videoCodecName),
+                    audio: MediaCodecs.label((probe.audioTracks.first(where: { $0.isDefault }) ?? probe.audioTracks.first)?.codec)))
             }
         }
         #endif

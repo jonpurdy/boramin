@@ -12,7 +12,8 @@ typedef struct {
     uint32_t codec_type; // CoreMedia big-endian FourCC; zero means no supported mapping.
     double duration, frame_rate;
     uint8_t mastering[24], light[4];
-    int has_mastering, has_light;
+    int has_mastering, has_light, audio_streams;
+    const char *video_codec_name, *audio_codec_name; // Static FFmpeg names, valid after media_close.
 } MediaInfo;
 // Parse only VP9's uncompressed keyframe header; never decode pixels.
 // 1 = keyframe metadata, 0 = inter/show-existing frame, negative = malformed/truncated.

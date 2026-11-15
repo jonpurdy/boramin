@@ -5,7 +5,7 @@ Current integration guide for native and software AetherEngine sessions. See the
 ## Routing and controls
 
 - MKV uses AetherEngine automatically except VP9, which uses the original hardware decoder and native AVKit controls. There is no default-off MKV switch.
-- Non-VP9 WebM and the other recognized fallback containers use AetherEngine. MP4/M4V/MOV and VP9 retain their existing routes.
+- Non-VP9 WebM and the other recognized fallback containers use AetherEngine. MP4/M4V/MOV can use direct AVPlayer with the experimental setting enabled. VP9 retains its dedicated hardware route.
 - When the engine supplies an AVPlayer, attach that same player to AVPlayerViewController on iOS/tvOS or AVPlayerView on Mac. Do not create another player from its HLS URL.
 - Software sessions use the public AetherPlayerSurface with approved app-written SwiftUI controls: play/pause, skips, seeking, tracks, and close. The gear menu beside the subtitle button contains Show Debug Info. Controls hide after five seconds of inactivity. On tvOS, the title, separate icon-only Audio and Subtitles menus, and focusable timeline sit along the bottom of the video. The remote controls play/pause and seeking, and Back hides the transport or closes playback when it is already hidden.
 - During preparation, wait asynchronously for native item readiness (bounded to 30 seconds and cancellable), because engine.load may finish before AVFoundation parses its initial segments. AVFoundation's configuration rejection (-11829 with underlying CoreMedia -12848) retries once with AetherEngine's public `preferredDecodePath = .software`. This uses the existing surface and controls; it does not change the source file. Network failures do not trigger this retry. The route's name does not imply CPU video decoding: AetherEngine can still use VideoToolbox.
@@ -15,7 +15,7 @@ Current integration guide for native and software AetherEngine sessions. See the
 
 Software playback saves progress every five seconds and on close; completion clears progress and dismisses. iOS opens landscape, and Mac uses a resizable full-screen-capable window. Backgrounding software playback saves/stops and returns to browsing.
 
-**Use AVPlayer when possible (Experimental)** is off by default. Turning it on enables automatic routing. With it off, BoraMin opens non-VP9 video on AetherEngine’s software surface with BoraMin controls, including MP4, M4V, and MOV. VP9 uses BoraMin’s dedicated hardware route.
+**Use AVPlayer when possible (Experimental)** is off by default. Turning it on enables automatic routing. With it off, BoraMin opens non-VP9 video on AetherEngine’s software surface with BoraMin controls, including MP4, M4V, and MOV. VP9 uses BoraMin’s dedicated hardware route. With the setting on, BoraMin checks MP4, M4V, and MOV video and audio track support before selecting direct AVPlayer playback. Unsupported tracks use AetherEngine’s software surface. If there is no saved native audio choice, all audio options must be playable because AVPlayer can select one automatically.
 
 ## SMB and buffering
 

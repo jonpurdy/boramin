@@ -116,9 +116,8 @@ import AetherEngine
                     let supported = playable.contains(option) && option.mediaSubTypes.contains { decoders.contains($0.uint32Value) }
                     return Audio(id: index, name: option.displayName + (supported ? "" : " (Unsupported)"), supported: supported)
                 }
-                if let saved = self.savedAudio, saved.kind == .native, let data = saved.nativePropertyList,
-                   let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
-                   let option = group.mediaSelectionOption(withPropertyList: plist), playable.contains(option) {
+                if let option = NativeAudioSelection.restoredOption(in: group, saved: self.savedAudio),
+                   playable.contains(option) {
                     item.select(option, in: group)
                 }
                 self.refreshAudio()
@@ -138,6 +137,18 @@ import AetherEngine
         guard selection != savedAudio else { return }
         savedAudio = selection
         onAudioChanged?(selection)
+    }
+
+    var selectedAudioCodec: String? {
+        if let backend {
+            let track = backend.engine.audioTracks.first { $0.id == backend.engine.activeAudioTrackIndex }
+            return MediaCodecs.label(track?.codec)
+        }
+        guard let selectedAudio, options.indices.contains(selectedAudio),
+              let subtype = options[selectedAudio].mediaSubTypes.first?.uint32Value else { return nil }
+        let bytes = withUnsafeBytes(of: subtype.bigEndian) { Array($0) }
+        guard bytes.allSatisfy({ (32...126).contains($0) }) else { return nil }
+        return MediaCodecs.label(String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespaces))
     }
 
     func selectAudio(_ id: Int) {

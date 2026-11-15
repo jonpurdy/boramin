@@ -190,6 +190,13 @@ static MediaReader *open_reader(const char *path,const MediaIO *source,MediaInfo
     memset(info,0,sizeof(*info));
     info->vp9=p->codec_id==AV_CODEC_ID_VP9; info->width=p->width; info->height=p->height;
     info->codec_type=native_video_type(p);
+    info->video_codec_name=avcodec_get_name(p->codec_id);
+    int audio=av_find_best_stream(r->format,AVMEDIA_TYPE_AUDIO,-1,r->video,NULL,0);
+    if(audio>=0) info->audio_codec_name=avcodec_get_name(r->format->streams[audio]->codecpar->codec_id);
+    for (unsigned i = 0; i < r->format->nb_streams; i++) {
+        if (r->format->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO)
+            info->audio_streams++;
+    }
     const AVPixFmtDescriptor *pix=av_pix_fmt_desc_get(p->format);
     info->bit_depth=pix?pix->comp[0].depth:0; info->profile=p->profile;
     info->chroma=p->chroma_location==AVCHROMA_LOC_LEFT?0:1;

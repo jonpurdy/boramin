@@ -8,6 +8,13 @@ import AMSMB2
 
 private let playbackLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, category: "Playback")
 
+extension MediaInfo {
+    var codecs: MediaCodecs {
+        MediaCodecs(video: MediaCodecs.label(video_codec_name.map { String(cString: $0) }),
+                    audio: MediaCodecs.label(audio_codec_name.map { String(cString: $0) }))
+    }
+}
+
 struct PlayerError: LocalizedError {
     let message: String
     init(_ message: String) { self.message = message }
@@ -23,6 +30,34 @@ struct PlayerError: LocalizedError {
         let status = ids.withUnsafeMutableBytes { AudioFormatGetProperty(kAudioFormatProperty_DecodeFormatIDs, 0, nil, &size, $0.baseAddress!) }
         return status == noErr ? Set(ids) : []
     }
+    static func restoredOption(in group: AVMediaSelectionGroup, saved: SavedTrackSelection?) -> AVMediaSelectionOption? {
+        guard let saved, saved.kind == .native, let data = saved.nativePropertyList,
+              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) else { return nil }
+        return group.mediaSelectionOption(withPropertyList: plist)
+    }
+
+    static func canPlayInitialAudio(in asset: AVAsset, sourceAudioCount: Int, saved: SavedTrackSelection?) async throws -> Bool {
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        // AVFoundation may leave an unsupported source track out of the asset entirely.
+        guard !tracks.isEmpty else { return sourceAudioCount == 0 }
+        if let group = try await asset.loadMediaSelectionGroup(for: .audible), !group.options.isEmpty {
+            let decoders = decoderIDs()
+            let playable = AVMediaSelectionGroup.playableMediaSelectionOptions(from: group.options)
+            // A saved choice overrides automatic language and accessibility selection.
+            let restored = restoredOption(in: group, saved: saved)
+            guard restored != nil || tracks.count >= sourceAudioCount else { return false }
+            let candidates = restored.map { [$0] } ?? group.options
+            return candidates.allSatisfy { option in
+                playable.contains(option) && option.mediaSubTypes.contains { decoders.contains($0.uint32Value) }
+            }
+        }
+        guard tracks.count >= sourceAudioCount else { return false }
+        for track in tracks {
+            guard try await track.load(.isPlayable) else { return false }
+        }
+        return true
+    }
+
     static func selectFirstSupported(in item: AVPlayerItem) async throws {
         let tracks = try await item.asset.loadTracks(withMediaType: .audio)
         guard !tracks.isEmpty else { return } // Silent video is valid.
@@ -127,6 +162,13 @@ final class PreparedMedia: Identifiable {
     @MainActor var audioSelection: SavedTrackSelection?
     @MainActor var subtitleSelection: SavedSubtitleSelection?
     let videoFormat: CMVideoFormatDescription?
+    @MainActor var codecs: MediaCodecs { streaming?.aetherPlayback?.codecs ?? info.codecs }
+
+    @MainActor func codecDebugLines(tracks: PlaybackTracks?) -> [String] {
+        let codecs = self.codecs
+        let audio = tracks?.selectedAudioCodec ?? codecs.audio
+        return ["Video codec: \(codecs.video ?? "—")", "Audio codec: \(audio ?? "—")"]
+    }
 
     init(title: String, source: URL, timeline: URL, usesSampleBufferVideo: Bool, directory: URL,
          info: MediaInfo, streaming: StreamingSession?, keyframes: [Double], positionKey: String? = nil, videoFormat: CMVideoFormatDescription? = nil) {
@@ -184,6 +226,34 @@ final class PreparedMedia: Identifiable {
         return requested - keyframes[lower - 1] <= keyframes[lower] - requested ? keyframes[lower - 1] : keyframes[lower]
     }
 
+    @MainActor private static func canPlayDirectly(source: CachedRemoteFile, fileExtension: String,
+                                                    sourceAudioCount: Int, positionKey: String?) async throws -> Bool {
+        let loader = StreamingFileLoader(source: source, fileExtension: fileExtension)
+        let asset = loader.makeAsset()
+        let handler = source.cancellation.onCancel { asset.cancelLoading() }
+        defer {
+            source.cancellation.removeHandler(handler)
+            loader.stop()
+        }
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            guard !source.cancellation.cancelled else { throw CancellationError() }
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            var hasEnabledVideo = false
+            for track in tracks {
+                guard try await track.load(.isEnabled) else { continue }
+                guard try await track.load(.isPlayable) else { return false }
+                hasEnabledVideo = true
+            }
+            guard hasEnabledVideo else { return false }
+            let savedAudio = CommandLine.arguments.contains("--no-playback-history") ? nil
+                : positionKey.flatMap { PlaybackPositions.shared.audioSelection(for: $0) }
+            return try await NativeAudioSelection.canPlayInitialAudio(in: asset, sourceAudioCount: sourceAudioCount, saved: savedAudio)
+        } onCancel: {
+            asset.cancelLoading()
+        }
+    }
+
     static func stream(client: SMB2Manager, path: String, size: Int64, title: String, directory: URL, cancellation: CancellationFlag, positionKey: String? = nil) async throws -> Self {
         try await stream(session: RemoteSession(smb: client), path: path, size: size, title: title, directory: directory, cancellation: cancellation, positionKey: positionKey)
     }
@@ -236,8 +306,18 @@ final class PreparedMedia: Identifiable {
                 return (info, keyframes, format)
             }.value
             if cancellation.cancelled { throw CancellationError() }
-            if info.vp9 == 0 && (alwaysUseAether || ext.lowercased() == "webm") {
-                let timeline = try await transport.configureAetherPlayback(forceBoraMinUI: alwaysUseAether, positionKey: positionKey)
+            var directTracksUnsupported = false
+            if info.vp9 == 0, !alwaysUseAether, ["mp4", "m4v", "mov"].contains(ext.lowercased()) {
+                let playable = try await canPlayDirectly(source: source, fileExtension: ext.lowercased(),
+                                                         sourceAudioCount: Int(info.audio_streams), positionKey: positionKey)
+                directTracksUnsupported = !playable
+            }
+            try Task.checkCancellation()
+            guard !cancellation.cancelled else { throw CancellationError() }
+            if info.vp9 == 0 && (alwaysUseAether || directTracksUnsupported || ext.lowercased() == "webm") {
+                if directTracksUnsupported { playbackLog.notice("Native tracks unsupported; using AetherEngine software playback") }
+                let timeline = try await transport.configureAetherPlayback(
+                    forceBoraMinUI: alwaysUseAether || directTracksUnsupported, positionKey: positionKey)
                 if cancellation.cancelled { throw CancellationError() }
                 playbackLog.notice("AetherEngine container streaming enabled")
                 return Self(title: title, source: transport.sourceURL, timeline: timeline, usesSampleBufferVideo: false,
@@ -1206,7 +1286,7 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
         let resolution = media.info.width > 0 && media.info.height > 0 ? "\(media.info.width) × \(media.info.height)" : "Unknown"
         let fps = media.info.frame_rate > 0 ? String(format: "%.2f fps", media.info.frame_rate) : "fps unknown"
         let decoder = media.usesSampleBufferVideo && media.info.vp9 != 0 ? "Hardware Decoding" : "System Decoding (HW/SW unknown)"
-        label.text = ([network, cache, "Video: \(resolution), \(fps)", "Decoder: \(decoder)"] + debugStats.lines(item: player?.currentItem, video: video)).joined(separator: "\n")
+        label.text = ([network, cache, "Video: \(resolution), \(fps)", "Decoder: \(decoder)"] + media.codecDebugLines(tracks: tracks) + debugStats.lines(item: player?.currentItem, video: video)).joined(separator: "\n")
         debugSampleTime = now
     }
     private func observeCompletion(_ item: AVPlayerItem) {

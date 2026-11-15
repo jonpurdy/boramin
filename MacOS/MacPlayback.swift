@@ -399,7 +399,7 @@ private final class MacPlaybackHostWindow: NSWindow {
         let metrics = media.streaming?.source.transferMetrics ?? (fetched: 0, cached: 0, capacity: 0)
         let speed = Double(max(0, metrics.fetched - lastBytes)) / max(0.001, now - lastSampleTime) / 1_000_000
         debugLabel?.stringValue = String(format: " Network: %.2f MB/s \n Cache: %.1f / %.0f MiB \n Video: %d × %d, %.2f fps \n Decoder: %@ ", speed, Double(metrics.cached)/1048576, Double(metrics.capacity)/1048576, media.info.width, media.info.height, media.info.frame_rate, decoder)
-        debugLabel?.stringValue += "\n " + debugStats.lines(item: player.currentItem, video: sampleVideo).joined(separator: " \n ")
+        debugLabel?.stringValue += "\n " + (media.codecDebugLines(tracks: tracks) + debugStats.lines(item: player.currentItem, video: sampleVideo)).joined(separator: " \n ")
         lastBytes = metrics.fetched; lastSampleTime = now
     }
 }

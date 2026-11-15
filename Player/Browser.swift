@@ -288,14 +288,12 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
             let media = try await PreparedMedia.stream(session: session, path: entry.path, size: entry.size,
                 title: entry.name, directory: Self.cache, cancellation: flag, positionKey: positionKey)
             if flag.cancelled || Task.isCancelled { media.streaming?.stop(); throw CancellationError() }
-            if let route = PlaybackRoute.expected(fileExtension: (entry.name as NSString).pathExtension, vp9: media.info.vp9 != 0) {
-                let key = MediaMetadataCache.key(server: session.url, connectionID: connectionID, share: share, path: entry.path, size: entry.size)
-                metadataCache.save(duration: media.info.duration, route: route, modified: entry.modified, for: key)
-                if let record = metadataCache.value(for: key, modified: entry.modified),
-                   let index = entries.firstIndex(where: { $0.id == entry.id && $0.size == entry.size && $0.modified == entry.modified }) {
-                    entries[index].playbackRoute = record.route
-                    entries[index].duration = record.duration
-                }
+            let key = MediaMetadataCache.key(server: session.url, connectionID: connectionID, share: share, path: entry.path, size: entry.size)
+            metadataCache.save(duration: media.info.duration, codecs: media.codecs, modified: entry.modified, for: key)
+            if let record = metadataCache.value(for: key, modified: entry.modified),
+               let index = entries.firstIndex(where: { $0.id == entry.id && $0.size == entry.size && $0.modified == entry.modified }) {
+                entries[index].codecs = record.codecs
+                entries[index].duration = record.duration
             }
             if let file = PlaybackFile(server: session.url, share: share, path: entry.path, size: entry.size,
                                        username: username, domain: domain, connectionID: connectionID) { PlaybackPositions.shared.remember(file) }
@@ -331,11 +329,9 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
             let media = try await PreparedMedia.stream(session: manager, path: file.path, size: file.size,
                 title: file.name, directory: Self.cache, cancellation: flag, positionKey: Self.diagnosticPlaybackHistoryEnabled ? file.key : nil)
             if flag.cancelled || Task.isCancelled { media.streaming?.stop(); throw CancellationError() }
-            if let route = PlaybackRoute.expected(fileExtension: (file.path as NSString).pathExtension, vp9: media.info.vp9 != 0) {
-                let key = MediaMetadataCache.key(server: URL(string: file.server)!, connectionID: file.connectionID, share: file.share, path: file.path, size: file.size)
-                let modified = attributes.modified
-                metadataCache.save(duration: media.info.duration, route: route, modified: modified, for: key)
-            }
+            let key = MediaMetadataCache.key(server: URL(string: file.server)!, connectionID: file.connectionID, share: file.share, path: file.path, size: file.size)
+            let modified = attributes.modified
+            metadataCache.save(duration: media.info.duration, codecs: media.codecs, modified: modified, for: key)
             let old = session
             session = manager; activeStream = media.streaming; playing = media
             adopted = true
@@ -371,31 +367,30 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
         [connectionID ?? "", host, share, entry.id, String(entry.size), String(entry.modified), busy || playing != nil ? "suspended" : "visible"].joined(separator: "\0")
     }
     func loadMetadata(_ entry: BrowserEntry) async {
-        guard !busy, playing == nil, !entry.directory, entry.playable, entry.playbackRoute == nil, let session, connected else { return }
+        guard !busy, playing == nil, !entry.directory, entry.playable, entry.codecs == nil, let session, connected else { return }
         let currentShare = share
         let key = MediaMetadataCache.key(server: session.url, connectionID: connectionID, share: share, path: entry.path, size: entry.size)
         var record = metadataCache.value(for: key, modified: entry.modified)
-        if record == nil {
+        if record?.codecs == nil {
             let flag = CancellationFlag()
             let job = UUID()
             metadataJobs[job] = flag
             defer { metadataJobs.removeValue(forKey: job) }
             let result = await MetadataProbeService.inspect(session: session, path: entry.path, size: entry.size,
-                fileExtension: (entry.name as NSString).pathExtension, cancellation: flag)
-            guard !Task.isCancelled, !flag.cancelled, let route = result.1 else { return }
-            metadataCache.save(duration: result.0, route: route, modified: entry.modified, for: key)
+                cancellation: flag)
+            guard !Task.isCancelled, !flag.cancelled, let codecs = result.1 else { return }
+            metadataCache.save(duration: result.0, codecs: codecs, modified: entry.modified, for: key)
             record = metadataCache.value(for: key, modified: entry.modified)
         }
         guard !Task.isCancelled, let record, self.session === session, share == currentShare,
               let index = entries.firstIndex(where: { $0.id == entry.id && $0.size == entry.size && $0.modified == entry.modified }) else { return }
         entries[index].duration = record.duration
-        entries[index].playbackRoute = record.route
+        entries[index].codecs = record.codecs
     }
     func loadWatchingMetadata(_ file: PlaybackFile) async {
         guard !busy, playing == nil else { return }
         let key = MediaMetadataCache.key(server: URL(string: file.server)!, connectionID: file.connectionID, share: file.share, path: file.path, size: file.size)
-        guard metadataCache.value(for: key) == nil,
-              PlaybackRoute.expected(fileExtension: (file.name as NSString).pathExtension, vp9: nil) == nil,
+        guard metadataCache.value(for: key)?.codecs == nil,
               let saved = connections.resolve(id: file.connectionID, server: file.server, username: file.username, domain: file.domain, share: file.share),
               let url = URL(string: saved.server),
               let manager = try? RemoteSession.make(server: url.absoluteString, username: saved.username, domain: saved.domain,
@@ -404,9 +399,9 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
         metadataJobs[job] = flag
         defer { metadataJobs.removeValue(forKey: job) }
         let result = await MetadataProbeService.inspect(session: manager, path: file.path, size: file.size,
-            fileExtension: (file.name as NSString).pathExtension, shareToConnect: file.share, cancellation: flag)
-        guard !Task.isCancelled, !flag.cancelled, let route = result.1 else { return }
-        metadataCache.save(duration: result.0, route: route, modified: 0, for: key)
+            shareToConnect: file.share, cancellation: flag)
+        guard !Task.isCancelled, !flag.cancelled, let codecs = result.1 else { return }
+        metadataCache.save(duration: result.0, codecs: codecs, modified: 0, for: key)
     }
     func speedTest(_ entry: BrowserEntry,
                    progress: @escaping @MainActor @Sendable (Int64, Double, ContinuousClock.Instant) -> Void) async throws -> RemoteSpeedTest.Sample {

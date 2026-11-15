@@ -84,7 +84,12 @@ struct BrowserScreen: View {
     private var title: String {
         switch navigation.last {
         case .files, .favoriteFiles:
-            return browser.isShareListing ? "Connections" : (browser.share.isEmpty ? browser.folderTitle : "\(browser.share)\(browser.path.isEmpty ? "" : " / \(browser.path)")")
+            if browser.isShareListing { return "Connections" }
+            #if os(tvOS)
+            return browser.folderTitle
+            #else
+            return browser.share.isEmpty ? browser.folderTitle : "\(browser.share)\(browser.path.isEmpty ? "" : " / \(browser.path)")"
+            #endif
         case .favorites: return "Favorites"
         case .watching: return "Watching"
         case .settings: return "Settings"
@@ -296,7 +301,7 @@ struct BrowserScreen: View {
                                     else if entry.playable { browser.play(entry) }
                                 } label: {
                                     mediaRow(symbol: entry.directory ? "folder" : "film", name: entry.name, progress: entry.progress) {
-                                        if !entry.directory { Text(entry.playbackDetails(alwaysUseAether: alwaysUseAether)) }
+                                        if !entry.directory { Text(entry.playbackDetails) }
                                     }
                                 }
                                     .task(id: browser.metadataTaskID(entry)) { await browser.loadMetadata(entry) }

@@ -2,21 +2,35 @@ import Foundation
 import CryptoKit
 import Combine
 
-enum PlaybackRoute: String, Codable {
-    case avPlayer = "AVP", aether = "AEP", hardwareVP9 = "HW9"
-
+enum PlaybackRoute {
     static let alwaysUseAetherKey = "alwaysUseAetherPlayer"
     static let defaultAlwaysUseAether = true
+}
 
-    /// Expected production route, not a guarantee that this codec/profile will play.
-    static func expected(fileExtension: String, vp9: Bool?) -> Self? {
-        let ext = fileExtension.lowercased()
-        if ["mp4", "m4v", "mov", "mkv", "webm"].contains(ext) {
-            guard let vp9 else { return nil }
-            if vp9 { return .hardwareVP9 }
-            return ["mp4", "m4v", "mov"].contains(ext) ? .avPlayer : .aether
+struct MediaCodecs: Codable, Equatable {
+    let video: String?
+    let audio: String?
+
+    var listText: String? {
+        let labels = [video, audio].compactMap { $0 }
+        return labels.isEmpty ? nil : labels.joined(separator: " / ")
+    }
+
+    static func label(_ name: String?) -> String? {
+        guard let name, !name.isEmpty, name != "none", name != "unknown" else { return nil }
+        switch name.lowercased() {
+        case "h264", "avc1", "avc3": return "H.264"
+        case "hevc", "h265", "hvc1", "hev1": return "HEVC"
+        case "mpeg4", "mp4v": return "MPEG-4"
+        case "mpeg2video": return "MPEG-2"
+        case "aac", "mp4a", "aach", "aacp", "aacl": return "AAC"
+        case "ac3", "ac-3": return "AC-3"
+        case "eac3", "ec-3": return "E-AC-3"
+        case "dca", "dtsc", "dtsh", "dtsl": return "DTS"
+        case "mlpa": return "TrueHD"
+        default:
+            return name.hasPrefix("pcm_") || name == "lpcm" ? "PCM" : name.uppercased()
         }
-        return .aether
     }
 }
 
@@ -25,7 +39,7 @@ enum PlaybackRoute: String, Codable {
     static let shared = MediaMetadataCache()
     struct Record: Codable {
         var duration: Double?
-        var route: PlaybackRoute
+        var codecs: MediaCodecs?
         var modified: Double
         var stored: Double
     }
@@ -46,10 +60,10 @@ enum PlaybackRoute: String, Codable {
         guard let record = records[key], modified == nil || record.modified == modified else { return nil }
         return record
     }
-    func save(duration: Double?, route: PlaybackRoute, modified: Double, for key: String) {
+    func save(duration: Double?, codecs: MediaCodecs, modified: Double, for key: String) {
         guard modified.isFinite else { return }
         let duration = duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
-        records[key] = Record(duration: duration, route: route, modified: modified,
+        records[key] = Record(duration: duration, codecs: codecs, modified: modified,
                               stored: Date().timeIntervalSince1970)
         if records.count > limit {
             for key in records.keys.sorted(by: { records[$0]!.stored > records[$1]!.stored }).dropFirst(limit) { records.removeValue(forKey: key) }

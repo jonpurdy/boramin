@@ -53,7 +53,7 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         seekTask?.cancel()
         seekTask = Task { await engine.seek(to: target) }
     }
-    func tick(debug: Bool) {
+    func tick(debug: Bool, tracks: PlaybackTracks) {
         guard !stopped else { return }
         let time = engine.currentTime
         if time.isFinite { position = max(0, time) }
@@ -67,7 +67,7 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
                      metrics.map { String(format: "Cache: %.1f / %.0f MiB", Double($0.cached) / 1048576, Double($0.capacity) / 1048576) } ?? "Cache: unavailable",
                      String(format: "Video: %d × %d, %.2f fps", media.info.width, media.info.height, media.info.frame_rate),
                      "Decoder: \(engine.activeVideoDecoder ?? decoderLabel)"]
-             + stats.lines(item: nil, video: nil)).joined(separator: "\n")
+             + media.codecDebugLines(tracks: tracks) + stats.lines(item: nil, video: nil)).joined(separator: "\n")
     }
     func finish() {
         guard !stopped, !completed else { return }
@@ -184,7 +184,7 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
             tracks.bind(player: model.backend.player)
             await model.start()
             while !Task.isCancelled {
-                model.tick(debug: showDebug)
+                model.tick(debug: showDebug, tracks: tracks)
                 if !scrubbing, !tracksPresented, engine.state == .playing, Date().timeIntervalSince(lastInteraction) > 5 { controlsVisible = false }
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             }
