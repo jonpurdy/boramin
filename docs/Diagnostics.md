@@ -85,6 +85,10 @@ If collection fails or the device is unavailable, use Console's live device stre
 
 ## Debug overlay resource statistics
 
+**Playback Health** compares recent playhead progress, the playable buffer, remote reads, and frame delivery where the current playback route reports them. An empty buffer with a stalled clock and active reads points to waiting for data. A healthy buffer with reduced video enqueue FPS or rising drops points to video falling behind. Enqueue FPS counts frames submitted to the renderer. Increasing renderer delay with a healthy buffer can flag uneven motion. These are diagnostic hints.
+
+Active-read throughput measures completed remote reads and excludes time between requests. Media bitrate uses AetherEngine's recent played-stream estimate when available and otherwise uses the remote file's average bitrate. The separate VP9 route cannot derive a video buffer from AVPlayer's audio timeline. Dropped frames come from the active renderer, AetherEngine telemetry, or AVPlayer's access log. Routes without a total frame counter show **Unavailable** for that field. Thermal and memory pressure flags come from the OS.
+
 When Show Debug Info is enabled, the overlay samples app CPU and resident memory once per second. CPU 100% means one CPU core; multicore usage can exceed 100%. These are app-process measurements, not hardware-decoder utilization or all memory used by system media services. The first CPU sample is unavailable until an interval has elapsed.
 
 The sample-buffer renderer supplies dropped/total frame counts, which can reset on seek/flush. Native AVPlayer uses available access-log dropped-frame counts; total frames are unavailable. Missing frame counts display `?` rather than zero; unavailable CPU/memory samples retain their unavailable label. These counters measure reported drops, not every possible visible stutter.

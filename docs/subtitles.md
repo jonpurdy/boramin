@@ -18,6 +18,7 @@ Matching tracks appear as **SRT — External**, **VTT — External**, etc.; lang
 - Selecting external subtitles disables embedded captions. Selecting an embedded track or Off clears the external bitmap and cancels any pending sidecar load. MP4 embedded selection through AVKit is also observed; programmatic Off transitions are allowed to settle before interpreting a native selection as a new choice.
 - Existing embedded subtitle routing is retained: MKV ASS/SSA uses libass; other embedded tracks keep their native/plain-text/bitmap path. The AetherEngine Off action now calls its public `clearSubtitle()` API rather than selecting an invalid stream index.
 - Embedded PGS bitmap tracks use the existing image-caption overlay even when AetherEngine supplies a native AVPlayer and the MKV has no ASS track or matching sidecar. Native caption rendering is disabled for the selected bitmap track so it does not depend on a text rendition/OCR. Native plain-text selection is retained, and overlay visibility follows track switches and Off.
+- AetherEngine software playback takes embedded subtitle packets from the main playback reader. BoraMin does not offer subtitle advance, so it disables the extra forward reader used to prefetch cues for that feature.
 - Subtitle rendering follows the native AVPlayer timeline or AetherEngine's source clock, including seeking and saved-position resume. Native AVPlayer callbacks run at up to 30 Hz; libass only publishes changed images.
 
 ### Embedded ASS/SSA
@@ -92,6 +93,8 @@ build/AetherSoftwareTests/Derived/Build/Products/Release/BoraMin.app/Contents/Ma
 ```
 
 The default probe uses generated local fixtures, not real server credentials or user history. It checks all four decoders, timestamps, bitmap output, ASS colors/positioning, forward/backward seek pixel changes, native MP4 embedded/external switching, unified-panel audio rows/selection, AVKit selection, AetherEngine embedded/external ASS switching, Off, cancellation and teardown. Its PGS MKV uses production source preparation with no ASS or sidecar: the probe confirms native video output and decoded PGS image cues, then counts actual rendered pixels from the production SwiftUI caption overlay. It checks Off, reselection, seek and a switch back to native SRT captions while retaining the original AVPlayer/item. An optional real-SMB mode takes additional arguments: workspace directory (to read ignored defaults without logging/bundling them), share name, and video path.
+
+The probe also runs that PGS fixture through AetherEngine software playback to check caption pixels, Off, reselection, and caption delivery after a seek with the extra forward reader disabled.
 
 Passed on macOS on October 25, 2026. The iOS, tvOS and macOS app builds and private FFmpeg linkage checks also passed. The initial unified panel build was installed on Apple TV and Mac; the subsequent subtitle feature build was also deployed to test device. GUI validation is being handled by the user.
 

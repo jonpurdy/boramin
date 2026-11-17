@@ -22,6 +22,7 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
     private var lastSample = ProcessInfo.processInfo.systemUptime
     private let stats = PlaybackDebugStats()
     private var seekTask: Task<Void, Never>?
+    private var scrubExtractor: FrameExtractor?
     var engine: AetherEngine { backend.engine }
     var decoderLabel: String {
         let decoder = engine.activeVideoDecoder ?? ""
@@ -37,7 +38,9 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         guard !started, !stopped else { return }
         started = true
         softwareLog.notice("Software playback opened session=\(self.media.id.uuidString, privacy: .public) title=\(self.media.title, privacy: .private)")
-        if engine.currentTime < 0.25, !CommandLine.arguments.contains("--no-playback-history"), let key = media.positionKey,
+        if let position = media.reopenPosition {
+            await engine.seek(to: position)
+        } else if engine.currentTime < 0.25, !CommandLine.arguments.contains("--no-playback-history"), let key = media.positionKey,
            let saved = positions.position(for: key, duration: duration) {
             await engine.seek(to: saved)
         }
@@ -47,11 +50,30 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         lastSample = ProcessInfo.processInfo.systemUptime
         engine.play()
     }
-    func seek(to value: Double) {
+    func seek(to value: Double, resumeAfterSeek: Bool = false) {
         guard !stopped, value.isFinite, duration > 0 else { return }
         let target = min(max(0, value), max(0, duration - 0.1))
         seekTask?.cancel()
-        seekTask = Task { await engine.seek(to: target) }
+        seekTask = Task {
+            await engine.seek(to: target)
+            guard resumeAfterSeek, !Task.isCancelled, !stopped,
+                  engine.state == .paused || engine.state == .seeking else { return }
+            engine.play()
+        }
+    }
+    func scrubThumbnail(at target: Double) async -> CGImage? {
+        let generation = engine.scrubPreviewSourceGeneration
+        let frame = await engine.scrubPreviewFrame(atSeconds: target, refined: false,
+                                                   isCancelled: { Task.isCancelled })
+        guard !Task.isCancelled, !stopped, generation == engine.scrubPreviewSourceGeneration else { return nil }
+        if let frame { return frame.image }
+        if scrubExtractor == nil { scrubExtractor = engine.makeFrameExtractor() }
+        return await scrubExtractor?.thumbnail(at: target)
+    }
+    func resetScrubExtractor() {
+        guard let extractor = scrubExtractor else { return }
+        scrubExtractor = nil
+        Task { await extractor.shutdown() }
     }
     func tick(debug: Bool, tracks: PlaybackTracks) {
         guard !stopped else { return }
@@ -67,7 +89,7 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
                      metrics.map { String(format: "Cache: %.1f / %.0f MiB", Double($0.cached) / 1048576, Double($0.capacity) / 1048576) } ?? "Cache: unavailable",
                      String(format: "Video: %d × %d, %.2f fps", media.info.width, media.info.height, media.info.frame_rate),
                      "Decoder: \(engine.activeVideoDecoder ?? decoderLabel)"]
-             + media.codecDebugLines(tracks: tracks) + stats.lines(item: nil, video: nil)).joined(separator: "\n")
+             + media.codecDebugLines(tracks: tracks) + stats.lines(media: media, player: nil, video: nil, engine: engine)).joined(separator: "\n")
     }
     func finish() {
         guard !stopped, !completed else { return }
@@ -82,6 +104,7 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
     func stop() {
         guard !stopped else { return }
         save(); stopped = true; seekTask?.cancel()
+        resetScrubExtractor()
         softwareLog.notice("Software playback closing session=\(self.media.id.uuidString, privacy: .public) position=\(self.position) completed=\(self.completed)")
         media.streaming?.stop(); backend.stop()
         NotificationCenter.default.post(name: Notification.Name("BoraMinPlaybackSync"), object: nil)
@@ -101,16 +124,56 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
     @State private var userPaused = false
     @State private var pauseDimmed = false
     @State private var pauseTimerGeneration = 0
+    @State private var resumeAfterScrub = false
+    @State private var lastScrubMove: Date?
+    @State private var scrubDirection: MoveCommandDirection?
+    @State private var scrubRepeatCount = 0
+    @State private var showFocusPreview = false
     private var shouldDimPause: Bool {
-        oledMode && userPaused && engine.state == .paused && scenePhase == .active
+        oledMode && userPaused && !scrubbing && engine.state == .paused && scenePhase == .active
     }
-    private enum PlaybackFocus: Hashable { case surface, timeline }
-    @FocusState private var playbackFocus: PlaybackFocus?
+    @FocusState private var playbackFocus: TVPlaybackFocus?
     #endif
     @State private var controlsVisible = true
     @State private var lastInteraction = Date()
     @State private var scrubbing = false
     @State private var scrubPosition = 0.0
+    @State private var scrubImage: CGImage?
+    @State private var scrubImageRequest: ScrubRequest?
+    private var canAutoHideControls: Bool {
+        #if os(tvOS)
+        // A native menu may temporarily take focus out of the transport.
+        playbackFocus == .timeline
+        #else
+        !tracksPresented
+        #endif
+    }
+    private struct ScrubRequest: Equatable {
+        let seconds: Double
+        let generation: UUID
+    }
+    private var timelinePosition: Double {
+        scrubbing ? scrubPosition : min(model.position, model.duration)
+    }
+    private var previewPosition: Double? {
+        guard controlsVisible, model.duration > 0,
+              engine.videoRoute == .software else { return nil }
+        #if os(iOS)
+        guard scenePhase == .active else { return nil }
+        #endif
+        if scrubbing { return scrubPosition }
+        #if os(tvOS)
+        return playbackFocus == .timeline && showFocusPreview ? timelinePosition : nil
+        #else
+        return nil
+        #endif
+    }
+    private var scrubRequest: ScrubRequest? {
+        guard let previewPosition else { return nil }
+        let seconds = (previewPosition * 4).rounded(.down) / 4
+        return ScrubRequest(seconds: min(seconds, max(0, model.duration - 0.1)),
+                            generation: engine.scrubPreviewSourceGeneration)
+    }
     private let close: () -> Void
     private let failure: (String) -> Void
     init(media: PreparedMedia, backend: AetherMKVPlayback, close: @escaping () -> Void, failure: @escaping (String) -> Void) {
@@ -152,7 +215,13 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
                     .accessibilityLabel("Show playback controls")
                     .focused($playbackFocus, equals: .surface)
                     .onTapGesture { activity() }
-                    .onMoveCommand { _ in activity() }
+                    .onMoveCommand { direction in
+                        if direction == .left || direction == .right {
+                            moveTVScrub(direction)
+                        } else {
+                            activity()
+                        }
+                    }
             }
             #endif
             if controlsVisible {
@@ -180,12 +249,18 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
         .ignoresSafeArea()
+        #if os(macOS)
+        .onContinuousHover { phase in
+            if case .active = phase { activity() }
+        }
+        #endif
         .task {
             tracks.bind(player: model.backend.player)
             await model.start()
             while !Task.isCancelled {
                 model.tick(debug: showDebug, tracks: tracks)
-                if !scrubbing, !tracksPresented, engine.state == .playing, Date().timeIntervalSince(lastInteraction) > 5 { controlsVisible = false }
+                if !scrubbing, previewPosition == nil, canAutoHideControls, engine.state == .playing,
+                   Date().timeIntervalSince(lastInteraction) > 5 { controlsVisible = false }
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             }
         }
@@ -205,11 +280,31 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { model.stop(); close() }
         }
+        .onChange(of: engine.scrubPreviewSourceGeneration) { _, _ in model.resetScrubExtractor() }
+        .task(id: scrubRequest?.generation) {
+            await updateScrubThumbnails()
+        }
         .onDisappear { tracks.stop(); model.stop() }
         #if os(tvOS)
-        .onAppear { playbackFocus = .timeline }
+        .onAppear {
+            playbackFocus = .timeline
+            showFocusPreview = true
+        }
         .onChange(of: controlsVisible) { _, visible in
             playbackFocus = visible ? .timeline : .surface
+            showFocusPreview = visible && !scrubbing
+        }
+        .onChange(of: playbackFocus) { previous, focus in
+            lastInteraction = Date()
+            if previous == .timeline, focus != .timeline { showFocusPreview = false }
+            if previous == .timeline, focus != .timeline, scrubbing {
+                finishTVScrub(commit: false)
+            }
+        }
+        .task(id: showFocusPreview) {
+            guard showFocusPreview else { return }
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            showFocusPreview = false
         }
         .overlay {
             Color.black.opacity(shouldDimPause && pauseDimmed ? oledDimming.opacity : 0)
@@ -224,6 +319,7 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
             pauseDimmed = true
         }
         .onPlayPauseCommand {
+            if scrubbing { finishTVScrub(commit: true); return }
             userPaused = engine.state == .playing
             engine.togglePlayPause()
             activity(wakeOLED: false)
@@ -239,11 +335,59 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         }
         .onExitCommand {
             restartPausedOLEDDimming()
+            if scrubbing { finishTVScrub(commit: false); return }
+            if playbackFocus?.isTransportAction == true {
+                playbackFocus = .timeline
+                activity()
+                return
+            }
             if controlsVisible { controlsVisible = false } else { model.stop(); close() }
         }
         #endif
     }
     #if os(tvOS)
+    private func moveTVScrub(_ direction: MoveCommandDirection) {
+        guard direction == .left || direction == .right else { return }
+        activity()
+        guard model.duration > 0 else { return }
+        if engine.videoRoute == .audio {
+            model.seek(to: model.position + (direction == .left ? -10 : 10))
+            return
+        }
+        guard scrubbing || engine.state == .playing || engine.state == .paused else { return }
+        if !scrubbing {
+            showFocusPreview = false
+            scrubPosition = timelinePosition
+            resumeAfterScrub = engine.state == .playing
+            if resumeAfterScrub { engine.pause() }
+            scrubbing = true
+        }
+        let now = Date()
+        if direction == scrubDirection, let lastScrubMove, now.timeIntervalSince(lastScrubMove) < 0.45 {
+            scrubRepeatCount = min(4, scrubRepeatCount + 1)
+        } else {
+            scrubRepeatCount = 0
+        }
+        scrubDirection = direction
+        lastScrubMove = now
+        let step = [10.0, 10, 20, 30, 60][scrubRepeatCount]
+        scrubPosition = min(model.duration, max(0, scrubPosition + (direction == .left ? -step : step)))
+    }
+
+    private func finishTVScrub(commit: Bool) {
+        guard scrubbing else { return }
+        scrubbing = false
+        lastScrubMove = nil
+        if commit {
+            model.seek(to: scrubPosition, resumeAfterSeek: resumeAfterScrub)
+        } else if resumeAfterScrub {
+            engine.play()
+        }
+        resumeAfterScrub = false
+        restartPausedOLEDDimming()
+        lastInteraction = Date()
+    }
+
     private var tvTransportOverlay: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
@@ -253,6 +397,10 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
                 Spacer()
                 trackAndSettingsButtons
             }
+            // The thumbnail occupies this space during a scrub. Keep the row in
+            // layout so the timeline does not jump when scrubbing starts.
+            .opacity(scrubbing ? 0 : 1)
+            .accessibilityHidden(scrubbing)
             transport
         }
         .padding(.horizontal, 90)
@@ -272,45 +420,65 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         let spacing: CGFloat? = nil
         #endif
         return HStack(spacing: spacing) {
+            #if os(tvOS)
+            PlaybackTracksButton(tracks: tracks, playbackFocus: $playbackFocus)
+            #else
             PlaybackTracksButton(tracks: tracks) { presented in
                 tracksPresented = presented
                 activity()
             }
-            Menu {
-                Toggle("Show Debug Info", isOn: $showDebug)
-            } label: {
-                Label("Settings", systemImage: "gearshape").labelStyle(.iconOnly)
-            }
-            #if os(macOS)
-            .menuIndicator(.hidden)
-            .fixedSize()
             #endif
-            .accessibilityLabel("Settings")
-            .onChange(of: showDebug) { _, _ in activity() }
+            #if os(tvOS)
+            PlaybackSettingsMenu(mediaID: model.media.id, playbackFocus: $playbackFocus,
+                                 onRouteChanged: reopenAfterRouteChange)
+                .equatable()
+            #else
+            PlaybackSettingsMenu(mediaID: model.media.id, onRouteChanged: reopenAfterRouteChange)
+                .equatable()
+            #endif
         }
+        .onChange(of: showDebug) { _, _ in activity() }
+    }
+
+    private func reopenAfterRouteChange() {
+        guard model.media.requestReopen?(engine.currentTime) == true else { return }
+        model.stop()
+        close()
     }
 
     private var transport: some View {
         VStack(spacing: 14) {
             HStack {
-                Text(timecode(scrubbing ? scrubPosition : model.position))
+                Text(timecode(timelinePosition))
                 #if os(tvOS)
-                ProgressView(value: min(model.position, model.duration), total: max(1, model.duration))
+                ProgressView(value: timelinePosition, total: max(1, model.duration))
+                    .progressViewStyle(.linear)
+                    .tint(.white.opacity(playbackFocus == .timeline ? 1 : 0.65))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
                     .focusable()
+                    .focusEffectDisabled()
                     .focused($playbackFocus, equals: .timeline)
+                    .onTapGesture { finishTVScrub(commit: true) }
                     .accessibilityLabel("Playback position")
-                    .accessibilityHint("Press left or right to seek ten seconds")
-                    .onMoveCommand { direction in
-                        activity()
-                        if direction == .left { model.seek(to: model.position - 10) }
-                        if direction == .right { model.seek(to: model.position + 10) }
-                    }
+                    .accessibilityValue(timecode(timelinePosition))
+                    .accessibilityHint(engine.videoRoute == .audio
+                                       ? "Press left or right to seek ten seconds"
+                                       : "Press left or right to preview. Select to seek.")
+                    .accessibilityAction { finishTVScrub(commit: true) }
+                    .onMoveCommand(perform: moveTVScrub)
+                    .overlay(alignment: .top) { scrubPreview }
                 #else
                 Slider(value: Binding(get: { scrubbing ? scrubPosition : min(model.position, model.duration) }, set: { scrubPosition = $0; activity() }), in: 0...max(1, model.duration), onEditingChanged: { editing in
-                    if editing { scrubPosition = model.position }
+                    if editing {
+                        scrubPosition = model.position
+                        scrubImage = nil
+                        scrubImageRequest = nil
+                    }
                     scrubbing = editing; activity()
                     if !editing { model.seek(to: scrubPosition) }
                 })
+                .overlay(alignment: .top) { scrubPreview }
                 #endif
                 Text(timecode(model.duration))
             }.monospacedDigit().font(.caption)
@@ -328,6 +496,87 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
             .font(.title2)
             #endif
             #endif
+        }
+    }
+    private func updateScrubThumbnails() async {
+        guard !Task.isCancelled else { return }
+        guard let generation = scrubRequest?.generation else {
+            scrubImage = nil
+            scrubImageRequest = nil
+            return
+        }
+        // Finish one frame before taking the latest target so rapid input cannot starve decoding.
+        while !Task.isCancelled, let request = scrubRequest, request.generation == generation {
+            var delay: Duration = .milliseconds(40)
+            if scrubImageRequest != request {
+                let image = await model.scrubThumbnail(at: request.seconds)
+                guard !Task.isCancelled, scrubRequest?.generation == generation else { return }
+                if let image {
+                    scrubImage = image
+                    scrubImageRequest = request
+                } else {
+                    delay = .milliseconds(120)
+                }
+            }
+            do { try await Task.sleep(for: delay) } catch { return }
+        }
+    }
+    @ViewBuilder private var scrubPreview: some View {
+        if let request = scrubRequest, let previewPosition {
+            let image = scrubImageRequest?.generation == request.generation ? scrubImage : nil
+            #if os(tvOS)
+            let showBubble = scrubbing || image != nil
+            #else
+            let showBubble = true
+            #endif
+            if showBubble {
+                GeometryReader { geometry in
+                    #if os(tvOS)
+                    let width: CGFloat = 240
+                    #else
+                    let width: CGFloat = 144
+                    #endif
+                    let previewWidth = min(width, geometry.size.width)
+                    let halfWidth = previewWidth / 2
+                    let progress = min(1, max(0, previewPosition / model.duration))
+                    let center = min(geometry.size.width - halfWidth,
+                                     max(halfWidth, geometry.size.width * progress))
+                    #if os(tvOS)
+                    let spacing: CGFloat = 0
+                    #else
+                    let spacing: CGFloat = 4
+                    #endif
+                    VStack(spacing: spacing) {
+                        if let image {
+                            Image(decorative: image, scale: 1)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: previewWidth, height: previewWidth * 9 / 16)
+                        }
+                        #if !os(tvOS)
+                        if image == nil {
+                            Color.clear.frame(width: previewWidth, height: previewWidth * 9 / 16)
+                        }
+                        #endif
+                        Text(timecode(previewPosition))
+                            #if os(tvOS)
+                            .monospacedDigit()
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity)
+                            #else
+                            .padding(6)
+                            #endif
+                    }
+                    .frame(width: previewWidth)
+                    .background(.black.opacity(0.9))
+                    .clipShape(.rect(cornerRadius: 8))
+                    .frame(width: geometry.size.width, height: 0, alignment: .bottomLeading)
+                    .offset(x: center - halfWidth, y: -8)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
         }
     }
     #if !os(tvOS)

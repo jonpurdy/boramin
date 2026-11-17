@@ -2,7 +2,6 @@ import SwiftUI
 
 #if os(tvOS) || os(iOS)
 struct BrowserScreen: View {
-    @AppStorage(PlaybackRoute.alwaysUseAetherKey) private var alwaysUseAether = PlaybackRoute.defaultAlwaysUseAether
     private var listPrimaryFont: Font? {
         #if os(tvOS)
         .headline.weight(.regular)
@@ -304,6 +303,7 @@ struct BrowserScreen: View {
                                         if !entry.directory { Text(entry.playbackDetails) }
                                     }
                                 }
+                                    .browserMediaRowButton()
                                     .task(id: browser.metadataTaskID(entry)) { await browser.loadMetadata(entry) }
                                     .browserDefaultFocus(entry.id == firstFocusableEntry, in: listingFocus)
                                     .contextMenu {
@@ -351,6 +351,36 @@ struct BrowserScreen: View {
 
     private var settings: some View {
         List {
+            #if os(iOS)
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle("Sync via iCloud", isOn: Binding(get: { cloud.enabled }, set: { cloud.setEnabled($0) }))
+                    if cloud.enabled {
+                        Text(cloud.statusAndLastSync).foregroundStyle(.secondary)
+                    }
+                }
+                if cloud.enabled {
+                    Button("Sync now") { Task { await cloud.synchronize() } }.disabled(cloud.syncing)
+                }
+            } footer: {
+                Text("Sync connections, encrypted passwords, favorites, playback positions, and some preferences across your devices. Turning this off keeps your local data.")
+            }
+            Section {
+                Toggle("Display all files", isOn: $displayAllFiles)
+                AVPlayerPreferenceToggle()
+            }
+            Section {
+                SubtitleSizeSetting()
+            }
+            Section {
+                Toggle("Show Debug Info", isOn: $showDebugInfo)
+            }
+            Section {
+                NavigationLink("Licences") { LicencesView() }
+            } footer: {
+                SettingsVersionFooter()
+            }
+            #else
             Section {
                 Toggle("Sync via iCloud",isOn:Binding(get:{cloud.enabled},set:{cloud.setEnabled($0)}))
                     .toggleStyle(.switch)
@@ -359,8 +389,9 @@ struct BrowserScreen: View {
                     Button("Sync now") { Task { await cloud.synchronize() } }.disabled(cloud.syncing)
                 }
             } footer: {
-                Text("Sync connections, encrypted passwords, favorites, playback positions and preferences across your devices. Turning this off keeps your local data.").font(.body).foregroundStyle(.secondary)
+                Text("Sync connections, encrypted passwords, favorites, playback positions, and some preferences across your devices. Turning this off keeps your local data.").font(.body).foregroundStyle(.secondary)
             }
+            Divider().accessibilityHidden(true)
             Section {
                 Toggle("Display all files", isOn: $displayAllFiles)
                 #if os(tvOS)
@@ -370,13 +401,9 @@ struct BrowserScreen: View {
                     }
                 }
                 #endif
-                Toggle("Use AVPlayer when possible (Experimental)", isOn: Binding(
-                    get: { !alwaysUseAether }, set: { alwaysUseAether = !$0 }
-                ))
-                    .toggleStyle(.switch)
-            } footer: {
             }
             #if os(tvOS)
+            Divider().accessibilityHidden(true)
             Section {
                 Toggle("OLED Mode", isOn: $oledMode)
                     .toggleStyle(.switch)
@@ -392,6 +419,7 @@ struct BrowserScreen: View {
                 Text("Dim screens after ten seconds of inactivity. Saved on this device.")
                     .font(.body).foregroundStyle(.secondary)
             }
+            Divider().accessibilityHidden(true)
             Section {
                 Toggle("Expand filename immediately in list views", isOn: $expandFilenameImmediately)
                     .toggleStyle(.switch)
@@ -400,24 +428,38 @@ struct BrowserScreen: View {
                     .font(.body).foregroundStyle(.secondary)
             }
             #endif
+            Divider().accessibilityHidden(true)
+            Section {
+                AVPlayerPreferenceToggle()
+                    .toggleStyle(.switch)
+            }
+            Divider().accessibilityHidden(true)
             Section {
                 #if os(tvOS)
                 Text("Subtitle Size")
                 #endif
                 SubtitleSizeSetting()
             }
+            Divider().accessibilityHidden(true)
             Section {
                 Toggle("Show Debug Info", isOn: $showDebugInfo)
                     .toggleStyle(.switch)
             }
+            Divider().accessibilityHidden(true)
             Section {
                 NavigationLink("Licences") { LicencesView() }
             } footer: {
                 SettingsVersionFooter()
             }
+            #endif
         }
         .font(listPrimaryFont ?? .body)
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        .toggleStyle(.switch)
+        #else
         .listStyle(.plain)
+        #endif
         .background(Color.browserBackground.ignoresSafeArea())
     }
     private var favoritesList: some View {
@@ -470,6 +512,7 @@ struct BrowserScreen: View {
                             }
                         }
                     }
+                    .browserMediaRowButton()
                     .disabled(video.file == nil)
                     .contextMenu {
                         Button("Reset playback", systemImage: "arrow.counterclockwise") {
@@ -534,8 +577,8 @@ struct BrowserScreen: View {
             }
         }
         #if os(tvOS)
-        // The entire label changes height when its filename wraps. Suppress
-        // inherited focus animation for the surrounding layout as well.
+        .fixedSize(horizontal: false, vertical: true)
+        // Keep the text and its highlight in the same layout transaction.
         .transaction { transaction in
             transaction.animation = nil
             transaction.disablesAnimations = true
@@ -606,7 +649,41 @@ private struct MediaFilename: View {
     }
 }
 
+#if os(tvOS)
+private struct MediaRowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.modifier(MediaRowFocusHighlight())
+    }
+}
+
+private struct MediaRowFocusHighlight: ViewModifier {
+    @Environment(\.isFocused) private var isFocused
+
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+            .foregroundStyle(isFocused ? Color.black : Color.primary)
+            .background {
+                if isFocused {
+                    RoundedRectangle(cornerRadius: 24).fill(.white)
+                }
+            }
+    }
+}
+#endif
+
 private extension View {
+    @ViewBuilder func browserMediaRowButton() -> some View {
+        #if os(tvOS)
+        buttonStyle(MediaRowButtonStyle())
+            .focusEffectDisabled()
+        #else
+        self
+        #endif
+    }
     @ViewBuilder func browserDefaultFocus(_ preferred: Bool, in namespace: Namespace.ID) -> some View {
         #if os(tvOS)
         prefersDefaultFocus(preferred, in: namespace)

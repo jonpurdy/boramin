@@ -5,7 +5,6 @@ struct MacSettingsView: View {
     @ObservedObject private var cloud = ICloudSync.shared
     @AppStorage("displayAllFiles") private var allFiles = false
     @AppStorage("showDebugInfo") private var debug = false
-    @AppStorage(PlaybackRoute.alwaysUseAetherKey) private var alwaysUseAether = PlaybackRoute.defaultAlwaysUseAether
     @State private var showingLicences = false
     var body: some View {
         Form {
@@ -16,9 +15,7 @@ struct MacSettingsView: View {
             }
             Section {
                 Toggle("Display all files", isOn: $allFiles)
-                Toggle("Use AVPlayer when possible (Experimental)", isOn: Binding(
-                    get: { !alwaysUseAether }, set: { alwaysUseAether = !$0 }
-                ))
+                AVPlayerPreferenceToggle()
             }
             Section {
                 SubtitleSizeSetting()

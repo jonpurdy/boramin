@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor final class SubtitleAppearance: ObservableObject {
     static let shared = SubtitleAppearance()
     static let sizes = [100, 125, 150, 200]
+    static let sizeSettingTitle = "Subtitle Size"
     static let key = "subtitleSizePercent"
     private static let scaleAllTextKey = "subtitleScaleAllText"
     struct Scaling: Equatable {
@@ -35,22 +36,73 @@ import SwiftUI
     }
 }
 
-struct SubtitleSizeSetting: View {
+struct SubtitleSizePicker: View {
     @ObservedObject private var appearance = SubtitleAppearance.shared
+    var showsManualCheckmark = true
+
     var body: some View {
-        Picker("Subtitle Size", selection: Binding(get: { appearance.scaling.percent }, set: { appearance.select($0) })) {
+        Picker(SubtitleAppearance.sizeSettingTitle, selection: Binding(get: { appearance.scaling.percent }, set: { appearance.select($0) })) {
             ForEach(SubtitleAppearance.sizes, id: \.self) { size in
                 #if os(tvOS)
-                Text(size == appearance.scaling.percent ? "✓ \(size)%" : "\(size)%").tag(size)
+                Text(showsManualCheckmark && size == appearance.scaling.percent ? "✓ \(size)%" : "\(size)%").tag(size)
                 #else
                 Text("\(size)%").tag(size)
                 #endif
             }
         }
+    }
+}
+
+struct SubtitleSizeMenu: View {
+    var body: some View {
+        #if os(macOS)
+        SubtitleSizePicker(showsManualCheckmark: false)
+        #else
+        Menu(SubtitleAppearance.sizeSettingTitle) {
+            SubtitleSizePicker(showsManualCheckmark: false)
+        }
+        #endif
+    }
+}
+
+struct AVPlayerPreferenceToggle: View {
+    @AppStorage(PlaybackRoute.alwaysUseAetherKey) private var alwaysUseAether = PlaybackRoute.defaultAlwaysUseAether
+    var onChange: () -> Void = {}
+
+    var body: some View {
+        Toggle(PlaybackRoute.avPlayerSettingTitle, isOn: Binding(
+            get: { !alwaysUseAether }, set: { enabled in
+                guard enabled == alwaysUseAether else { return }
+                alwaysUseAether = !enabled
+                onChange()
+            }
+        ))
+    }
+}
+
+struct SubtitleSizeSetting: View {
+    @ObservedObject private var appearance = SubtitleAppearance.shared
+    var body: some View {
+        SubtitleSizePicker()
+        #if os(iOS)
+        VStack(alignment: .leading, spacing: 6) {
+            scaleAllTextToggle
+            scaleAllTextDescription
+        }
+        #else
+        scaleAllTextToggle
+        scaleAllTextDescription
+        #endif
+    }
+
+    private var scaleAllTextToggle: some View {
         Toggle("Subtitles: scale all text", isOn: Binding(
             get: { appearance.scaling.scaleAllText }, set: { appearance.setScaleAllText($0) }
         ))
         .toggleStyle(.switch)
+    }
+
+    private var scaleAllTextDescription: some View {
         Text("Include positioned ASS text and drawings.")
             .font(.body).foregroundStyle(.secondary)
     }

@@ -59,6 +59,14 @@ import AetherEngine
             try await Task.sleep(for: .milliseconds(350))
             guard abs(backend.engine.currentTime - paused) < 0.15 else { throw PlayerError("Pause drifted.") }
             if cycle == 0 {
+                let previewModel = AetherSoftwareModel(media: media, backend: backend, positions: positions)
+                let preview = await previewModel.scrubThumbnail(at: 10)
+                previewModel.resetScrubExtractor()
+                guard let preview, preview.width > 0, preview.width <= 320, preview.height > 0,
+                      backend.engine.state == .paused, abs(backend.engine.currentTime - paused) < 0.15 else {
+                    throw PlayerError("Scrub preview missing or changed the paused playback position.")
+                }
+                print("PASS scrub preview returns a thumbnail without seeking playback")
                 guard backend.engine.audioTracks.count == 2 else { throw PlayerError("Audio tracks missing.") }
                 let secondAudio = backend.engine.audioTracks[1].id
                 backend.engine.selectAudioTrack(index: secondAudio)

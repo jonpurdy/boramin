@@ -54,7 +54,7 @@ private final class MacPlaybackHostWindow: NSWindow {
     }
 }
 
-@MainActor final class MacPlaybackWindow: NSWindowController, NSWindowDelegate {
+@MainActor final class MacPlaybackWindow: NSWindowController, NSWindowDelegate, NSMenuDelegate {
     static private(set) var current: MacPlaybackWindow?
     private let media: PreparedMedia
     private let playerView = MacPlayerView()
@@ -272,7 +272,10 @@ private final class MacPlaybackHostWindow: NSWindow {
                         do { try await NativeAudioSelection.selectFirstSupported(in: item) }
                         catch { guard !self.stopped, !Task.isCancelled else { return }; self.fail(error.localizedDescription); return }
                     }
-                    if let key = self.media.positionKey, let saved = PlaybackPositions.shared.position(for: key, duration: self.media.info.duration) {
+                    let saved = self.media.reopenPosition ?? self.media.positionKey.flatMap {
+                        PlaybackPositions.shared.position(for: $0, duration: self.media.info.duration)
+                    }
+                    if let saved {
                         let target = self.media.usesSampleBufferVideo ? (self.media.keyframes.last(where: { $0 <= saved }) ?? saved) : saved
                         _ = await self.player.seek(to: CMTime(seconds: target, preferredTimescale: 60000), toleranceBefore: .zero, toleranceAfter: .zero)
                     }
@@ -367,11 +370,43 @@ private final class MacPlaybackHostWindow: NSWindow {
     }
     private func installPlaybackMenu() {
         let menu = NSMenu(title: "Settings")
+        menu.delegate = self
+        menuNeedsUpdate(menu)
+        playerView.actionPopUpButtonMenu = menu
+    }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let route = NSMenuItem(title: PlaybackRoute.avPlayerSettingTitle, action: #selector(toggleAVPlayerPreference(_:)), keyEquivalent: "")
+        route.target = self
+        route.state = PlaybackRoute.prefersAVPlayer ? .on : .off
+        menu.addItem(route)
+
+        let subtitleSize = NSMenuItem(title: SubtitleAppearance.sizeSettingTitle, action: nil, keyEquivalent: "")
+        let sizes = NSMenu(title: SubtitleAppearance.sizeSettingTitle)
+        for size in SubtitleAppearance.sizes {
+            let item = NSMenuItem(title: "\(size)%", action: #selector(selectSubtitleSize(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = size
+            item.state = SubtitleAppearance.shared.scaling.percent == size ? .on : .off
+            sizes.addItem(item)
+        }
+        subtitleSize.submenu = sizes
+        menu.addItem(subtitleSize)
+
         let debug = NSMenuItem(title: "Show Debug Info", action: #selector(toggleDebugInfo(_:)), keyEquivalent: "")
         debug.target = self
         debug.state = UserDefaults.standard.bool(forKey: "showDebugInfo") ? .on : .off
         menu.addItem(debug)
-        playerView.actionPopUpButtonMenu = menu
+    }
+    @objc private func toggleAVPlayerPreference(_ sender: NSMenuItem) {
+        guard !stopped else { return }
+        PlaybackRoute.prefersAVPlayer.toggle()
+        sender.state = PlaybackRoute.prefersAVPlayer ? .on : .off
+        if media.requestReopen?(player.currentTime().seconds) == true { close() }
+    }
+    @objc private func selectSubtitleSize(_ sender: NSMenuItem) {
+        guard !stopped else { return }
+        SubtitleAppearance.shared.select(sender.tag)
     }
     @objc private func toggleDebugInfo(_ sender: NSMenuItem) {
         guard !stopped else { return }
@@ -399,7 +434,7 @@ private final class MacPlaybackHostWindow: NSWindow {
         let metrics = media.streaming?.source.transferMetrics ?? (fetched: 0, cached: 0, capacity: 0)
         let speed = Double(max(0, metrics.fetched - lastBytes)) / max(0.001, now - lastSampleTime) / 1_000_000
         debugLabel?.stringValue = String(format: " Network: %.2f MB/s \n Cache: %.1f / %.0f MiB \n Video: %d × %d, %.2f fps \n Decoder: %@ ", speed, Double(metrics.cached)/1048576, Double(metrics.capacity)/1048576, media.info.width, media.info.height, media.info.frame_rate, decoder)
-        debugLabel?.stringValue += "\n " + (media.codecDebugLines(tracks: tracks) + debugStats.lines(item: player.currentItem, video: sampleVideo)).joined(separator: " \n ")
+        debugLabel?.stringValue += "\n " + (media.codecDebugLines(tracks: tracks) + debugStats.lines(media: media, player: player, video: sampleVideo)).joined(separator: " \n ")
         lastBytes = metrics.fetched; lastSampleTime = now
     }
 }

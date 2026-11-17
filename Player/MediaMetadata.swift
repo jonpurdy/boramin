@@ -5,14 +5,31 @@ import Combine
 enum PlaybackRoute {
     static let alwaysUseAetherKey = "alwaysUseAetherPlayer"
     static let defaultAlwaysUseAether = true
+    static let avPlayerSettingTitle = "Use AVPlayer when possible (Experimental)"
+
+    static var prefersAVPlayer: Bool {
+        get {
+            !(UserDefaults.standard.object(forKey: alwaysUseAetherKey) as? Bool ?? defaultAlwaysUseAether)
+        }
+        set {
+            UserDefaults.standard.set(!newValue, forKey: alwaysUseAetherKey)
+        }
+    }
 }
 
 struct MediaCodecs: Codable, Equatable {
     let video: String?
     let audio: String?
+    let audioTrackCount: Int?
 
     var listText: String? {
-        let labels = [video, audio].compactMap { $0 }
+        let audioLabel: String?
+        if let audioTrackCount, audioTrackCount > 1 {
+            audioLabel = "\(audio ?? "Unknown") +\(audioTrackCount - 1)"
+        } else {
+            audioLabel = audio
+        }
+        let labels = [video, audioLabel].compactMap { $0 }
         return labels.isEmpty ? nil : labels.joined(separator: " / ")
     }
 

@@ -21,7 +21,8 @@ Hardware VP9 playback: for those of us with older Apple TVs (like 4K 2nd Gen (20
 - **Favorites:** save folder/share paths. Favorite selected folders for quick access.
 - **iCloud sync:** synchronize saved connections, credentials, favorites, and playback positions of watching videos.
 - **Watching:** resume watching videos you didn't have time to finish.
-- **Codec labels:** File lists show detected video and audio codecs before the duration. **Show Debug Info** shows each codec on its own line during playback.
+- **Codec labels:** File lists show the detected video codec and the first audio codec before the duration. A suffix such as `AAC +2` means two more audio tracks are available. **Show Debug Info** shows each codec on its own line during playback.
+- **Long filenames (tvOS):** Files and Watching keep unfocused filenames on one line. When a filename expands on focus, the row highlight grows with it.
 - **Folder sorting (tvOS):** choose **List View sort by…** in Settings to sort folder contents by filename or date. Date uses SMB creation time when available and modification time otherwise. Items without a date appear last. This setting is saved on Apple TV. The navigation title shows the current folder name.
 - **OLED mode (tvOS):** automatically dim screen when inactive for 10 seconds. Dimmable by 25%, 50%, 75%. Undims automatically on user action.
 - **Speed test:** on any file, measure the bytes received in about ten seconds, including data from a read still in progress when time runs out.

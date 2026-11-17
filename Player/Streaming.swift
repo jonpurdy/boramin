@@ -23,6 +23,8 @@ final class CachedRemoteFile: @unchecked Sendable {
     private var blocks: [Int64: Data] = [:]
     private var recent: [Int64] = []
     private var fetched: Int64 = 0
+    private var remoteReadInProgress = false
+    private var remoteReadSeconds: TimeInterval = 0
     private var residentBytes: Int64 = 0
     init(size: Int64, cancellation: CancellationFlag, fetch: @escaping Fetch) {
         self.fetch = fetch; self.size = size; self.cancellation = cancellation
@@ -42,6 +44,10 @@ final class CachedRemoteFile: @unchecked Sendable {
         return "MiB=\(Int64(maxBlocks) * blockSize / 1048576),blockKiB=\(blockSize / 1024),hits=\(cacheHits),misses=\(cacheMisses),refetched=\(refetchedBytes)"
     }
     var fetchedBytes: Int64 { metricsLock.lock(); defer { metricsLock.unlock() }; return fetched }
+    var remoteReadMetrics: (bytes: Int64, activeSeconds: TimeInterval, isReading: Bool) {
+        metricsLock.lock(); defer { metricsLock.unlock() }
+        return (fetched, remoteReadSeconds, remoteReadInProgress)
+    }
     var transferMetrics: (fetched: Int64, cached: Int64, capacity: Int64) {
         metricsLock.lock(); defer { metricsLock.unlock() }
         return (fetched, residentBytes, Int64(maxBlocks) * blockSize)
@@ -88,6 +94,23 @@ final class CachedRemoteFile: @unchecked Sendable {
             if diagnostics { metricsLock.lock(); cacheHits += 1; metricsLock.unlock() }
         } else {
             let end = min(size, start + blockSize)
+            metricsLock.lock()
+            let started = ProcessInfo.processInfo.systemUptime
+            remoteReadInProgress = true
+            metricsLock.unlock()
+            var completedBytes: Int64 = 0
+            defer {
+                metricsLock.lock()
+                fetched += completedBytes
+                residentBytes += completedBytes
+                if diagnostics, completedBytes > 0 {
+                    cacheMisses += 1
+                    if !seenBlocks.insert(block).inserted { refetchedBytes += completedBytes }
+                }
+                remoteReadSeconds += ProcessInfo.processInfo.systemUptime - started
+                remoteReadInProgress = false
+                metricsLock.unlock()
+            }
             let semaphore = DispatchSemaphore(value: 0)
             let result = RemoteReadResult()
             let cancelRead = fetch(start..<end, cancellation, interrupt) { value in
@@ -106,14 +129,7 @@ final class CachedRemoteFile: @unchecked Sendable {
                 throw error
             }
             guard data.count == Int(end - start) else { throw PlayerError("The remote file changed or a network read ended early.") }
-            metricsLock.lock()
-            fetched += Int64(data.count)
-            residentBytes += Int64(data.count)
-            if diagnostics {
-                cacheMisses += 1
-                if !seenBlocks.insert(block).inserted { refetchedBytes += Int64(data.count) }
-            }
-            metricsLock.unlock()
+            completedBytes = Int64(data.count)
             blocks[block] = data
         }
         recent.removeAll { $0 == block }; recent.append(block)

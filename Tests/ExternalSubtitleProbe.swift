@@ -26,7 +26,7 @@ import AMSMB2
         }
         return bytes
     }
-    static func testEmbeddedPGS(folder: URL) async throws {
+    static func testEmbeddedPGS(folder: URL, software: Bool = false) async throws {
         let bytes = try Data(contentsOf: folder.appendingPathComponent("pgs.mkv"))
         let source = CachedRemoteFile(size: Int64(bytes.count), cancellation: CancellationFlag()) { range, _, _, completion in
             completion(.success(bytes.subdata(in: Int(range.lowerBound)..<Int(range.upperBound))))
@@ -35,10 +35,12 @@ import AMSMB2
         let transport = try StreamingSession(source: source, fileExtension: "mkv")
         defer { transport.stop() }
         try await transport.start()
-        let timeline = try await transport.configureAetherPlayback()
-        guard let backend = transport.aetherPlayback, let player = backend.player, let item = player.currentItem else {
-            throw PlayerError("PGS fixture did not use native Aether video")
+        let timeline = try await transport.configureAetherPlayback(forceBoraMinUI: software)
+        guard let backend = transport.aetherPlayback, (backend.player == nil) == software else {
+            throw PlayerError("PGS fixture used the wrong playback route")
         }
+        let player = backend.player
+        let item = player?.currentItem
         try require(backend.styledSubtitles == nil && transport.externalSubtitles == nil, "PGS fixture unexpectedly has ASS/external rendering")
         let media = PreparedMedia(title: "PGS fixture", source: transport.sourceURL, timeline: timeline,
             usesSampleBufferVideo: false, directory: folder, info: backend.info, streaming: transport, keyframes: [])
@@ -50,11 +52,13 @@ import AMSMB2
               let plain = backend.engine.subtitleTracks.first(where: { ["subrip", "srt"].contains($0.codec) }) else {
             throw PlayerError("Embedded PGS and SRT tracks missing: \(backend.engine.subtitleTracks.map(\.codec))")
         }
-        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil); item.add(output)
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+        item?.add(output)
         panel.subtitles.select("embedded:\(pgs.id)")
         backend.engine.play()
-        try await wait("decoded native video and PGS image cue") {
-            output.copyPixelBuffer(forItemTime: player.currentTime(), itemTimeForDisplay: nil) != nil &&
+        try await wait("decoded video and PGS image cue") {
+            (player.map { output.copyPixelBuffer(forItemTime: $0.currentTime(), itemTimeForDisplay: nil) != nil }
+                ?? backend.engine.hasFirstFrameReadyForDisplay) &&
             backend.engine.subtitleCues.contains { cue in
                 guard case .image = cue.body else { return false }
                 return backend.engine.sourceTime >= cue.startTime && backend.engine.sourceTime < cue.endTime
@@ -72,8 +76,14 @@ import AMSMB2
         try await wait("PGS Off clears caption pixels") { backend.engine.activeSubtitleTrackIndex == nil && captionPixels() == 0 }
         panel.subtitles.select("embedded:\(pgs.id)")
         try await wait("PGS reselection renders") { captionPixels() >= 1000 }
-        await backend.engine.seek(to: 8)
+        await backend.engine.seek(to: software ? 6 : 8)
+        if software { backend.engine.play() }
         try await wait("PGS pixels after seek") { backend.engine.sourceTime >= 7 && captionPixels() >= 1000 }
+        if software {
+            print("PASS software Aether PGS renders from playback packets with forward prefetch off; Off, reselection and seek")
+            return
+        }
+        guard let player, let item else { throw PlayerError("Native PGS fixture player missing") }
         panel.subtitles.select("embedded:\(plain.id)")
         let nativeGroup = try await item.asset.loadMediaSelectionGroup(for: .legible)
         try await wait("SRT selects native caption option") {
@@ -348,6 +358,7 @@ import AMSMB2
         print("PASS embedded MKV subtitle identity automatically restores through the public engine API")
         print("PASS unified track panel audio rows/selections, MKV embedded/external ASS switching and Off through public engine APIs")
         try await testEmbeddedPGS(folder: folder)
+        try await testEmbeddedPGS(folder: folder, software: true)
     }
 }
 

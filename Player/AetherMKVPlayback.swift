@@ -104,6 +104,7 @@ final class AetherMKVPlayback {
         options.autoplay = false
         options.displayCriteriaOwner = .avKit
         options.prepareNativeSubtitles = true
+        options.prefetchSoftwareSubtitlesForAdvance = false
         options.forwardBufferSegments = 4
         options.sessionCacheByteBudget = 128 * 1024 * 1024
         return try await withTaskCancellationHandler {
@@ -177,7 +178,8 @@ final class AetherMKVPlayback {
                 }
                 print("BORAMIN_AETHER loaded native=\(engine.currentAVPlayer != nil)")
                 let codecs = MediaCodecs(video: MediaCodecs.label(probe.videoCodecName),
-                                         audio: MediaCodecs.label((probe.audioTracks.first(where: { $0.isDefault }) ?? probe.audioTracks.first)?.codec))
+                                         audio: MediaCodecs.label(probe.audioTracks.first?.codec),
+                                         audioTrackCount: probe.audioTracks.count)
                 return AetherMKVPlayback(engine: engine, info: info, enableStyledSubtitles: styled, codecs: codecs)
             } catch { engine.stop(); throw error }
         } onCancel: {

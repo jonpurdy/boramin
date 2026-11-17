@@ -47,6 +47,7 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
     private var operationID: UUID?
     var playbackDirectory: URL?
     var activeStream: StreamingSession?
+    private var pendingPlaybackReopen: (() -> Void)?
     static var cache: URL { FileManager.default.temporaryDirectory.appendingPathComponent("BoraMin", isDirectory: true) }
 
     private static let prepareCache: Void = {
@@ -277,7 +278,7 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
             return entry
         }
     }
-    func play(_ entry: BrowserEntry) {
+    func play(_ entry: BrowserEntry, resumeAt: Double? = nil) {
         perform("Opening stream…") { [self] in
             let flag = cancellation
             guard let session else { throw PlayerError("Connection closed.") }
@@ -297,7 +298,9 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
             }
             if let file = PlaybackFile(server: session.url, share: share, path: entry.path, size: entry.size,
                                        username: username, domain: domain, connectionID: connectionID) { PlaybackPositions.shared.remember(file) }
-            activeStream = media.streaming; playing = media
+            presentPlayback(media, resumeAt: resumeAt) { [weak self] seconds in
+                self?.play(entry, resumeAt: seconds)
+            }
         }
     }
     func recoverWatchingMetadata(at location: FavoriteLocation) async {
@@ -309,7 +312,7 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
         _ = try? await readDirectory(location.path, shareName: location.share, manager: manager, connection: saved)
         await manager.disconnect()
     }
-    func openWatching(_ file: PlaybackFile) {
+    func openWatching(_ file: PlaybackFile, resumeAt: Double? = nil) {
         perform("Opening stream…") { [self] in
             let flag = cancellation
             connections.reload()
@@ -333,10 +336,13 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
             let modified = attributes.modified
             metadataCache.save(duration: media.info.duration, codecs: media.codecs, modified: modified, for: key)
             let old = session
-            session = manager; activeStream = media.streaming; playing = media
+            session = manager
             adopted = true
             connectionID = saved.id; host = saved.server; username = saved.username; domain = saved.domain
             password = connections.password(connectionID: saved.id) ?? ""
+            presentPlayback(media, resumeAt: resumeAt) { [weak self] seconds in
+                self?.openWatching(file, resumeAt: seconds)
+            }
             Task { await old?.disconnect() }
         }
     }
@@ -356,22 +362,37 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
         if let old { old.abort() }
     }
     func playbackEnded() {
+        let reopen = pendingPlaybackReopen
+        pendingPlaybackReopen = nil
         activeStream?.stop(); activeStream = nil
         playing = nil
         refreshProgress()
         if let directory = playbackDirectory { try? FileManager.default.removeItem(at: directory) }
         playbackDirectory = nil
         Self.reportDiagnosticPlaybackEnded()
+        reopen?()
+    }
+    private func presentPlayback(_ media: PreparedMedia, resumeAt: Double?, reopen: @escaping (Double) -> Void) {
+        media.reopenPosition = resumeAt
+        let mediaID = media.id
+        media.requestReopen = { [weak self] seconds in
+            guard let self, self.playing?.id == mediaID, self.pendingPlaybackReopen == nil else { return false }
+            let target = seconds.isFinite ? max(0, seconds) : 0
+            self.pendingPlaybackReopen = { reopen(target) }
+            return true
+        }
+        activeStream = media.streaming
+        playing = media
     }
     func metadataTaskID(_ entry: BrowserEntry) -> String {
         [connectionID ?? "", host, share, entry.id, String(entry.size), String(entry.modified), busy || playing != nil ? "suspended" : "visible"].joined(separator: "\0")
     }
     func loadMetadata(_ entry: BrowserEntry) async {
-        guard !busy, playing == nil, !entry.directory, entry.playable, entry.codecs == nil, let session, connected else { return }
+        guard !busy, playing == nil, !entry.directory, entry.playable, entry.codecs?.audioTrackCount == nil, let session, connected else { return }
         let currentShare = share
         let key = MediaMetadataCache.key(server: session.url, connectionID: connectionID, share: share, path: entry.path, size: entry.size)
         var record = metadataCache.value(for: key, modified: entry.modified)
-        if record?.codecs == nil {
+        if record?.codecs?.audioTrackCount == nil {
             let flag = CancellationFlag()
             let job = UUID()
             metadataJobs[job] = flag
@@ -390,7 +411,7 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
     func loadWatchingMetadata(_ file: PlaybackFile) async {
         guard !busy, playing == nil else { return }
         let key = MediaMetadataCache.key(server: URL(string: file.server)!, connectionID: file.connectionID, share: file.share, path: file.path, size: file.size)
-        guard metadataCache.value(for: key)?.codecs == nil,
+        guard metadataCache.value(for: key)?.codecs?.audioTrackCount == nil,
               let saved = connections.resolve(id: file.connectionID, server: file.server, username: file.username, domain: file.domain, share: file.share),
               let url = URL(string: saved.server),
               let manager = try? RemoteSession.make(server: url.absoluteString, username: saved.username, domain: saved.domain,

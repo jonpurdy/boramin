@@ -15,4 +15,6 @@ Local playback correction: SoftwarePlaybackHost parks excess VOD audio as compre
 
 BoraMin's adapter is Player/AetherMKVPlayback.swift. Existing C/FFmpeg code is linked inside BoraMinMedia.framework, exporting only media_*; this prevents its static FFmpeg symbols from overriding the engine's dynamic frameworks.
 
+Local subtitle change based on upstream 7.62.1 (AE#1015): BoraMin opts out of the extra software subtitle reader used to fetch cues for subtitle advance. Ordinary software subtitle playback still reads packets from the main demuxer. The opt-out preserves the extra reader when OCR or negative software subtitle delay requires it.
+
 Non-VP9 MKV and supported fallback containers use this engine automatically. Native sessions retain AVKit; alternate sessions use the public AetherPlayerSurface. See ../../docs/AetherEngine-playback.md for validation and limitations.

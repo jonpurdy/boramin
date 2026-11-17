@@ -803,6 +803,11 @@ extension AetherEngine {
     /// offset can find, text and bitmap alike. Best effort: if it wedges or fails to open, the
     /// drainer keeps working off the pump's harvest exactly as before.
     func startSubtitleForwardPrefetcher(startAt: Double? = nil) {
+        if softwareHost != nil, !loadedOptions.prefetchSoftwareSubtitlesForAdvance,
+           softwareSubtitleDelaySeconds >= 0, subtitleOCRArmedOrdinal == nil {
+            cancelSubtitleForwardPrefetcher(reason: .prefetchRebuild)
+            return
+        }
         let anchor = max(0, startAt ?? sourceTime)
         // Phase D: while the OCR worker is armed the prefetcher must out-run the worker's
         // 240 s window, or the packet store never holds what the worker wants to decode.

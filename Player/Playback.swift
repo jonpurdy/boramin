@@ -5,13 +5,15 @@ import AVKit
 import SwiftUI
 import VideoToolbox
 import AMSMB2
+import AetherEngine
 
 private let playbackLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, category: "Playback")
 
 extension MediaInfo {
     var codecs: MediaCodecs {
         MediaCodecs(video: MediaCodecs.label(video_codec_name.map { String(cString: $0) }),
-                    audio: MediaCodecs.label(audio_codec_name.map { String(cString: $0) }))
+                    audio: MediaCodecs.label(audio_codec_name.map { String(cString: $0) }),
+                    audioTrackCount: Int(audio_streams))
     }
 }
 
@@ -85,11 +87,26 @@ struct PlayerError: LocalizedError {
 
 /// Sample only while the debug overlay is visible. CPU 100% means one core.
 @MainActor final class PlaybackDebugStats {
+    private struct Sample {
+        let time: Double
+        let position: Double
+        let buffer: Double?
+        let dropped: Int?
+        let delay: Double?
+        let readBytes: Int64
+        let readSeconds: Double
+    }
     private var previousCPU: Double?
     private var previousTime: Double?
-    private var frames = "Frames (dropped/total): ?"
+    private var previousSample: Sample?
+    private var rendererFrames: (dropped: Int, total: Int)?
     private var loading = false
-    func lines(item: AVPlayerItem?, video: HardwareVideo?) -> [String] {
+    private var memoryPressure: DispatchSource.MemoryPressureEvent = .normal
+    private var memoryMonitor: DispatchSourceMemoryPressure?
+
+    func lines(media: PreparedMedia, player: AVPlayer?, video: HardwareVideo?, engine: AetherEngine? = nil) -> [String] {
+        let engine = engine ?? media.streaming?.aetherPlayback?.engine
+        let item = player?.currentItem
         let now = ProcessInfo.processInfo.systemUptime
         let cpu = media_process_cpu_seconds()
         var cpuText = "CPU (app): Unavailable"
@@ -101,18 +118,113 @@ struct PlayerError: LocalizedError {
             if !loading {
                 loading = true
                 video.layer.sampleBufferRenderer.loadVideoPerformanceMetrics { [weak self] metrics in
-                    let text = metrics.map { "Frames (dropped/total): \($0.numberOfDroppedFrames)/\($0.totalNumberOfFrames)" } ?? "Frames (dropped/total): ?"
-                    Task { @MainActor [weak self] in self?.frames = text; self?.loading = false }
+                    let counts = metrics.map { (Int($0.numberOfDroppedFrames), Int($0.totalNumberOfFrames)) }
+                    Task { @MainActor [weak self] in self?.rendererFrames = counts; self?.loading = false }
                 }
             }
-        } else {
-            let events = item?.accessLog()?.events ?? []
-            let values = events.map(\.numberOfDroppedVideoFrames)
-            let dropped = !values.isEmpty && values.allSatisfy { $0 >= 0 } ? String(values.reduce(0, +)) : "?"
-            frames = "Frames (dropped/total): \(dropped)/?"
         }
+        let telemetry = engine?.liveTelemetry
+        let accessDrops = item?.accessLog()?.events.map(\.numberOfDroppedVideoFrames) ?? []
+        let accessDropCount = !accessDrops.isEmpty && accessDrops.allSatisfy { $0 >= 0 } ? accessDrops.reduce(0, +) : nil
+        let dropped = rendererFrames?.dropped ?? telemetry?.droppedFrameCount
+            ?? accessDropCount
+        let total = rendererFrames?.total
+        let frames = "Frames (dropped/total): \(dropped.map(String.init) ?? "Unavailable") / \(total.map(String.init) ?? "Unavailable")"
+        let health = healthLines(media: media, player: player, engine: engine, dropped: dropped, now: now)
         let bytes = media_process_resident_bytes()
-        return [frames, cpuText, bytes > 0 ? String(format: "Memory (app): %.1f MiB", Double(bytes) / 1048576) : "Memory (app): Unavailable"]
+        return health + [frames, cpuText, bytes > 0 ? String(format: "Memory (app): %.1f MiB", Double(bytes) / 1048576) : "Memory (app): Unavailable"]
+    }
+
+    private func healthLines(media: PreparedMedia, player: AVPlayer?, engine: AetherEngine?,
+                             dropped: Int?, now: Double) -> [String] {
+        if memoryMonitor == nil {
+            let monitor = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
+            monitor.setEventHandler { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, let monitor = self.memoryMonitor else { return }
+                    self.memoryPressure = monitor.data
+                }
+            }
+            memoryMonitor = monitor
+            monitor.activate()
+        }
+        let telemetry = engine?.liveTelemetry
+        let position = player?.currentTime().seconds ?? engine?.currentTime ?? .nan
+        let buffer: Double?
+        if let item = player?.currentItem, !media.usesSampleBufferVideo, position.isFinite {
+            buffer = item.loadedTimeRanges.map(\.timeRangeValue).compactMap { range -> Double? in
+                let start = range.start.seconds, end = CMTimeRangeGetEnd(range).seconds
+                guard end.isFinite, start <= position + 0.05, end >= position else { return nil }
+                return end - position
+            }.max() ?? (item.isPlaybackBufferEmpty ? 0 : nil)
+        } else if let engine, engine.videoRoute == .software, engine.bufferedPosition.isFinite,
+                  engine.bufferedPosition > 0, position.isFinite {
+            buffer = max(0, engine.bufferedPosition - position)
+        } else {
+            // The native item on the separate VP9 path buffers audio only.
+            buffer = nil
+        }
+        let source = media.streaming?.source
+        let read = source?.remoteReadMetrics
+        let sample = Sample(time: now, position: position, buffer: buffer, dropped: dropped,
+                            delay: telemetry?.accumulatedFrameDelaySeconds,
+                            readBytes: read?.bytes ?? 0, readSeconds: read?.activeSeconds ?? 0)
+        let previous = previousSample
+        previousSample = sample
+        let elapsed = previous.map { now - $0.time } ?? 0
+        let comparable = elapsed >= 0.5 && elapsed <= 3
+        let advance = previous.map { position - $0.position } ?? 0
+        let activeReadTime = comparable ? sample.readSeconds - (previous?.readSeconds ?? 0) : 0
+        let readDelta = comparable ? sample.readBytes - (previous?.readBytes ?? 0) : 0
+        let throughput = activeReadTime > 0 && readDelta > 0 ? Double(readDelta) * 8 / activeReadTime / 1_000_000 : nil
+        let averageRate = source.flatMap { source in
+            media.info.duration.isFinite && media.info.duration > 0
+                ? Double(source.size) * 8 / media.info.duration / 1_000_000 : nil
+        }
+        let fps = telemetry?.observedFps
+        let nominalFPS = media.info.frame_rate
+        let waiting = engine?.isBuffering == true || player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        let paused = !waiting && (player.map { $0.timeControlStatus == .paused } ?? (engine?.state == .paused))
+        let starting = engine?.state == .loading || (player != nil && player?.currentItem?.status != .readyToPlay)
+        let seeking = engine?.isSeeking == true || (comparable && (advance < -0.2 || advance > elapsed + 1))
+        let slowClock = comparable && advance.isFinite && advance < elapsed * 0.5
+        let dropsIncreased = comparable && dropped.map { count in previous?.dropped.map { count > $0 } ?? false } == true
+        let lowFPS = fps.map { nominalFPS > 0 && $0 < nominalFPS * 0.8 } ?? false
+        let lateFrames = comparable && sample.delay.map { delay in
+            previous?.delay.map { delay - $0 > elapsed * 0.1 } ?? false
+        } == true
+        let status: String
+        if starting || seeking { status = "Starting or seeking" }
+        else if paused { status = "Paused" }
+        else if let buffer, buffer < 0.5, waiting || slowClock,
+                read?.isReading == true || activeReadTime > 0 { status = "Waiting for data" }
+        else if let buffer, buffer >= 1, comparable, dropsIncreased || lowFPS { status = "Video falling behind" }
+        else if let buffer, buffer >= 1, lateFrames { status = "Uneven motion suspected" }
+        else if let buffer, buffer < 2, comparable, read?.isReading == true || activeReadTime > 0,
+                let oldBuffer = previous?.buffer, oldBuffer - buffer > 0.25 { status = "Buffer getting low" }
+        else if waiting || slowClock || dropsIncreased || (comparable && lowFPS) { status = "Cause unclear" }
+        else if comparable, advance.isFinite, advance >= elapsed * 0.8, buffer != nil {
+            status = fps != nil && nominalFPS > 0 ? "Playing normally" : "Clock and buffer healthy"
+        }
+        else { status = "Measuring" }
+
+        let mediaRate = telemetry?.instantBitrateMbps ?? averageRate
+        let rateLabel = telemetry?.instantBitrateMbps != nil ? "Media" : "File average"
+        let bitrate = mediaRate.map { String(format: "%.1f Mbps", $0) } ?? "Unavailable"
+        let link = throughput.map { String(format: "%.1f Mbps", $0) }
+            ?? (source == nil ? "Local" : read?.isReading == true ? "In progress" : "Idle")
+        let runway = buffer.map { String(format: "%.1f s", $0) } ?? "Unavailable"
+        let observed = fps.map { String(format: "%.1f fps", $0) } ?? "Unavailable"
+        var lines = ["Playback Health: \(status)", "\(rateLabel): \(bitrate) · Active reads: \(link)",
+                     "Playable buffer: \(runway) · Video enqueue rate: \(observed)"]
+        switch ProcessInfo.processInfo.thermalState {
+        case .serious: lines.append("Thermal state: Serious")
+        case .critical: lines.append("Thermal state: Critical")
+        default: break
+        }
+        if memoryPressure.contains(.critical) { lines.append("Memory pressure: Critical") }
+        else if memoryPressure.contains(.warning) { lines.append("Memory pressure: Elevated") }
+        return lines
     }
 }
 
@@ -159,6 +271,8 @@ final class PreparedMedia: Identifiable {
     let streaming: StreamingSession?
     let keyframes: [Double]
     let positionKey: String?
+    @MainActor var reopenPosition: Double?
+    @MainActor var requestReopen: ((Double) -> Bool)?
     @MainActor var audioSelection: SavedTrackSelection?
     @MainActor var subtitleSelection: SavedSubtitleSelection?
     let videoFormat: CMVideoFormatDescription?
@@ -261,8 +375,7 @@ final class PreparedMedia: Identifiable {
         guard size > 0 else { throw PlayerError("This file is empty or its size is unavailable.") }
         let source = try await session.openFile(path: path, size: size, cancellation: cancellation)
         let ext = (path as NSString).pathExtension
-        let alwaysUseAether = UserDefaults.standard.object(forKey: PlaybackRoute.alwaysUseAetherKey) as? Bool
-            ?? PlaybackRoute.defaultAlwaysUseAether
+        let alwaysUseAether = !PlaybackRoute.prefersAVPlayer
         let usesDirectProbe = ["mp4", "m4v", "mov", "webm"].contains(ext.lowercased())
         let transport = try StreamingSession(source: source, fileExtension: (path as NSString).pathExtension)
         do {
@@ -1171,7 +1284,9 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
         playbackLog.warning("Memory warning session=\(self.media.id.uuidString, privacy: .public) residentBytes=\(media_process_resident_bytes())")
     }
     private func restorePosition() async {
-        var saved = media.positionKey.flatMap { PlaybackPositions.shared.position(for: $0, duration: media.info.duration) }
+        var saved = media.reopenPosition ?? media.positionKey.flatMap {
+            PlaybackPositions.shared.position(for: $0, duration: media.info.duration)
+        }
         if CommandLine.arguments.contains("--probe-frames-only"), CommandLine.arguments.contains("--test-resume-position") {
             // Isolated preferences exercise the save/load/restore flow without changing user history or iCloud.
             let domain = "BoraMin.RemuxProbe.\(UUID().uuidString)"
@@ -1222,6 +1337,12 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
         savePosition()
         NotificationCenter.default.post(name:Notification.Name("BoraMinPlaybackSync"),object:nil)
         super.viewWillDisappear(animated)
+    }
+    private func reopenAfterRouteChange() {
+        guard active, let onDismiss, let player,
+              media.requestReopen?(player.currentTime().seconds) == true else { return }
+        stop()
+        onDismiss()
     }
     private func setDebugInfoVisible(_ enabled: Bool) {
         guard active else { return }
@@ -1286,7 +1407,7 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
         let resolution = media.info.width > 0 && media.info.height > 0 ? "\(media.info.width) × \(media.info.height)" : "Unknown"
         let fps = media.info.frame_rate > 0 ? String(format: "%.2f fps", media.info.frame_rate) : "fps unknown"
         let decoder = media.usesSampleBufferVideo && media.info.vp9 != 0 ? "Hardware Decoding" : "System Decoding (HW/SW unknown)"
-        label.text = ([network, cache, "Video: \(resolution), \(fps)", "Decoder: \(decoder)"] + media.codecDebugLines(tracks: tracks) + debugStats.lines(item: player?.currentItem, video: video)).joined(separator: "\n")
+        label.text = ([network, cache, "Video: \(resolution), \(fps)", "Decoder: \(decoder)"] + media.codecDebugLines(tracks: tracks) + debugStats.lines(media: media, player: player, video: video)).joined(separator: "\n")
         debugSampleTime = now
     }
     private func observeCompletion(_ item: AVPlayerItem) {
@@ -1311,16 +1432,31 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
         // Leave native options, including Auto, available for native-only media.
         allowedSubtitleOptionLanguages = usesAppSubtitleMenu ? [] : nil
         if let tracks { menus.append(contentsOf: tracks.trackMenus(includeSubtitles: usesAppSubtitleMenu)) }
-        let debug = UIAction(title: "Show Debug Info", identifier: UIAction.Identifier("boramin.debug"),
-                             state: UserDefaults.standard.bool(forKey: "showDebugInfo") ? .on : .off) { [weak self] _ in
-            guard let self, self.active else { return }
-            let enabled = !UserDefaults.standard.bool(forKey: "showDebugInfo")
-            UserDefaults.standard.set(enabled, forKey: "showDebugInfo")
-            self.setDebugInfoVisible(enabled)
-            self.refreshTransportMenu()
+        let settings = UIDeferredMenuElement.uncached { [weak self] complete in
+            guard let self, self.active else { complete([]); return }
+            let route = UIAction(title: PlaybackRoute.avPlayerSettingTitle,
+                                 state: PlaybackRoute.prefersAVPlayer ? .on : .off) { [weak self] _ in
+                PlaybackRoute.prefersAVPlayer.toggle()
+                self?.reopenAfterRouteChange()
+            }
+            let appearance = SubtitleAppearance.shared
+            let sizes = SubtitleAppearance.sizes.map { size in
+                UIAction(title: "\(size)%", state: appearance.scaling.percent == size ? .on : .off) { _ in
+                    appearance.select(size)
+                }
+            }
+            let subtitleSize = UIMenu(title: SubtitleAppearance.sizeSettingTitle, children: sizes)
+            let debug = UIAction(title: "Show Debug Info", identifier: UIAction.Identifier("boramin.debug"),
+                                 state: UserDefaults.standard.bool(forKey: "showDebugInfo") ? .on : .off) { [weak self] _ in
+                guard let self, self.active else { return }
+                let enabled = !UserDefaults.standard.bool(forKey: "showDebugInfo")
+                UserDefaults.standard.set(enabled, forKey: "showDebugInfo")
+                self.setDebugInfoVisible(enabled)
+            }
+            complete([route, subtitleSize, debug])
         }
         menus.append(UIMenu(title: "Settings", image: UIImage(systemName: "gearshape"),
-                            identifier: UIMenu.Identifier("boramin.settings"), children: [debug]))
+                            identifier: UIMenu.Identifier("boramin.settings"), children: [settings]))
         transportBarCustomMenuItems = menus
     }
     #endif
@@ -1407,9 +1543,12 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
         }
         #if os(iOS)
         if let tracks {
-            let host = UIHostingController(rootView: PlaybackMenuButtons(tracks: tracks, onDebugChanged: { [weak self] enabled in
-                self?.setDebugInfoVisible(enabled)
-            }))
+            let host = UIHostingController(rootView: PlaybackMenuButtons(
+                tracks: tracks,
+                mediaID: media.id,
+                onRouteChanged: { [weak self] in self?.reopenAfterRouteChange() },
+                onDebugChanged: { [weak self] enabled in self?.setDebugInfoVisible(enabled) }
+            ))
             host.view.backgroundColor = .clear; host.view.translatesAutoresizingMaskIntoConstraints = false
             host.sizingOptions = .intrinsicContentSize
             addChild(host); overlay.addSubview(host.view); host.didMove(toParent: self)

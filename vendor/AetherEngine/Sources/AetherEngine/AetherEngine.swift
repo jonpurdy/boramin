@@ -987,7 +987,11 @@ public final class AetherEngine: ObservableObject {
     /// Non-finite values are ignored. Takes effect on the next composited video frame.
     public func setSoftwareSubtitleDelay(_ seconds: Double) {
         guard seconds.isFinite, seconds != softwareSubtitleDelaySeconds else { return }
+        let advanceChanged = (seconds < 0) != (softwareSubtitleDelaySeconds < 0)
         softwareSubtitleDelaySeconds = seconds
+        if advanceChanged, softwareHost != nil, !loadedOptions.prefetchSoftwareSubtitlesForAdvance {
+            startSubtitleForwardPrefetcher()
+        }
         softwareHost?.updateSubtitleCompositor(cues: subtitleCues + secondarySubtitleCues,
             enabled: pictureInPictureActive, delaySeconds: seconds)
         EngineLog.emit("[AetherEngine] software subtitle delay=\(seconds)s", category: .engine)

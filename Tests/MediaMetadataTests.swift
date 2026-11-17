@@ -3,18 +3,22 @@ import Combine
 
 @main struct MediaMetadataTests {
     @MainActor static func main() {
-        let vp9 = MediaCodecs(video: MediaCodecs.label("vp9"), audio: MediaCodecs.label("opus"))
-        let h264 = MediaCodecs(video: MediaCodecs.label("h264"), audio: MediaCodecs.label("aac"))
-        let silent = MediaCodecs(video: MediaCodecs.label("hevc"), audio: nil)
+        let vp9 = MediaCodecs(video: MediaCodecs.label("vp9"), audio: MediaCodecs.label("opus"), audioTrackCount: 1)
+        let h264 = MediaCodecs(video: MediaCodecs.label("h264"), audio: MediaCodecs.label("aac"), audioTrackCount: 1)
+        let silent = MediaCodecs(video: MediaCodecs.label("hevc"), audio: nil, audioTrackCount: 0)
+        let multiAudio = MediaCodecs(video: "HEVC", audio: "AAC", audioTrackCount: 3)
         precondition(vp9.listText == "VP9 / OPUS" && h264.listText == "H.264 / AAC")
         precondition(silent.listText == "HEVC")
+        precondition(multiAudio.listText == "HEVC / AAC +2")
         let domain = "BoraMin.MetadataTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: domain)!
         defer { defaults.removePersistentDomain(forName: domain) }
-        let legacy = #"{"legacy":{"duration":45,"route":"AVP","modified":1,"stored":1}}"#
+        let legacy = #"{"legacy":{"duration":45,"route":"AVP","modified":1,"stored":1},"codecOnly":{"codecs":{"video":"HEVC","audio":"AAC"},"modified":1,"stored":1}}"#
         defaults.set(Data(legacy.utf8), forKey: "mediaMetadata.v1")
         let cache = MediaMetadataCache(defaults: defaults, limit: 2)
         precondition(cache.value(for: "legacy")?.duration == 45 && cache.value(for: "legacy")?.codecs == nil)
+        precondition(cache.value(for: "codecOnly")?.codecs?.listText == "HEVC / AAC")
+        precondition(cache.value(for: "codecOnly")?.codecs?.audioTrackCount == nil)
         var changes = 0
         let observer = cache.objectWillChange.sink { changes += 1 }
         defer { observer.cancel() }
@@ -33,9 +37,10 @@ import Combine
         cache.save(duration: .nan, codecs: silent, modified: 2, for: key)
         precondition(cache.value(for: key, modified: 2)?.duration == nil)
         precondition(cache.value(for: key)?.codecs == silent)
-        cache.save(duration: 1, codecs: h264, modified: 1, for: "second")
+        cache.save(duration: 1, codecs: multiAudio, modified: 1, for: "second")
         cache.save(duration: 1, codecs: silent, modified: 1, for: "third")
         precondition(cache.value(for: key) == nil && cache.value(for: "second") != nil && cache.value(for: "third") != nil)
+        precondition(MediaMetadataCache(defaults: defaults).value(for: "second")?.codecs == multiAudio)
         let json = String(data: defaults.data(forKey: "mediaMetadata.v1")!, encoding: .utf8)!
         precondition(!json.contains("example.invalid") && !json.contains("movie.mkv"))
         print("PASS: codec labels and legacy cache loading, local persistence, changed file/account/server invalidation, invalid duration and bounded metadata eviction")
