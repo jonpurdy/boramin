@@ -16,6 +16,9 @@ struct MacLibraryView: View {
     @State private var favoriteSelection = Set<String>()
     @State private var watchingSelection = Set<String>()
     @State private var watching: [WatchingVideo] = []
+    @State private var watchingSection: WatchingSection = .current
+    @State private var recentlyWatched: [RecentlyWatchedVideo] = []
+    @State private var recentlyWatchedSelection = Set<String>()
     @State private var watchingFileToDelete: PlaybackFile?
     @State private var search = ""
     @Environment(\.scenePhase) private var phase
@@ -42,7 +45,7 @@ struct MacLibraryView: View {
                             rootPath: favoriteRoot, rootBack: { favoriteOpen = false },
                             showConnection: { library.showConnection = true })
                     } else { favoriteTable }
-                case .watching: watchingTable
+                case .watching: watchingScreen
                 }
             }
             .searchable(text: $search, prompt: "Filter \((section ?? .favorites).rawValue)")
@@ -82,6 +85,43 @@ struct MacLibraryView: View {
         .overlay { if favorites.locations.isEmpty { ContentUnavailableView("No Favorites", systemImage: "star", description: Text("Control-click a folder or share in Connections and choose Favorite.")) } }
         .navigationTitle("Favorites")
     }
+    private var watchingScreen: some View {
+        VStack(spacing: 0) {
+            WatchingSectionPicker(selection: $watchingSection)
+                .labelsHidden()
+                .fixedSize()
+                .padding(8)
+            switch watchingSection {
+            case .current: watchingTable
+            case .recent: recentlyWatchedTable
+            }
+        }
+        .navigationTitle("Watching")
+    }
+    private var recentlyWatchedTable: some View {
+        Table(recentlyWatched.filter { search.isEmpty || $0.file.name.localizedCaseInsensitiveContains(search) },
+              selection: $recentlyWatchedSelection) {
+            TableColumn("Name") { video in Label(video.file.name, systemImage: "film") }
+            TableColumn("Length / Size") { video in
+                WatchingPlaybackDetails(file: video.file, duration: video.duration ?? 0, browser: library.watchingBrowser)
+                    .foregroundStyle(.secondary)
+            }.width(270)
+            TableColumn("Completed") { video in Text(video.completedAt, style: .relative) }.width(130)
+        }
+        .contextMenu(forSelectionType: String.self) { ids in
+            if let video = recentlyWatched.first(where: { ids.contains($0.id) }) {
+                Button("Play") { library.watchingBrowser.openWatching(video.file) }
+                Button("Reset Playback") { PlaybackPositions.shared.clear(video.id); refreshSavedLists() }
+            }
+        } primaryAction: { ids in
+            if let video = recentlyWatched.first(where: { ids.contains($0.id) }) {
+                library.watchingBrowser.openWatching(video.file)
+            }
+        }
+        .overlay {
+            if recentlyWatched.isEmpty { ContentUnavailableView("No Completed Videos", systemImage: "clock") }
+        }
+    }
     private var watchingTable: some View {
         Table(watching.filter { search.isEmpty || ($0.file?.name ?? "").localizedCaseInsensitiveContains(search) }, selection: $watchingSelection) {
             TableColumn("Name") { item in
@@ -110,7 +150,6 @@ struct MacLibraryView: View {
             if let file = watching.first(where: { ids.contains($0.id) })?.file { library.watchingBrowser.openWatching(file) }
         }
         .overlay { if watching.isEmpty { ContentUnavailableView("Nothing in Progress", systemImage: "play.rectangle", description: Text("Videos you leave unfinished appear here, most recently saved first.")) } }
-        .navigationTitle("Watching")
         .alert("Delete File?", isPresented: Binding(get: { watchingFileToDelete != nil }, set: { if !$0 { watchingFileToDelete = nil } }), presenting: watchingFileToDelete) { file in
             Button("Delete", role: .destructive) {
                 library.watchingBrowser.deleteWatchingFile(file) { refreshSavedLists() }
@@ -123,7 +162,7 @@ struct MacLibraryView: View {
         let browser = library.favoritesBrowser
         browser.openFavorite(item) { favoriteRoot = item.path; favoriteOpen = true }
     }
-    private func refreshSavedLists() { favorites.reload(); watching = PlaybackPositions.shared.watching(); library.files.refreshProgress(); library.favoritesBrowser.refreshProgress() }
+    private func refreshSavedLists() { favorites.reload(); watching = PlaybackPositions.shared.watching(); recentlyWatched = PlaybackPositions.shared.recentlyWatched(); library.files.refreshProgress(); library.favoritesBrowser.refreshProgress() }
 }
 
 private struct MacFilesRoot: View {

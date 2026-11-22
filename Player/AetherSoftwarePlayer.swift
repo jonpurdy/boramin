@@ -1,6 +1,7 @@
 #if canImport(AetherEngine)
 import SwiftUI
 import AetherEngine
+import AVFoundation
 import OSLog
 
 private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, category: "SoftwarePlayback")
@@ -37,6 +38,10 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
     func start() async {
         guard !started, !stopped else { return }
         started = true
+        let title = AVMutableMetadataItem()
+        title.identifier = .commonIdentifierTitle
+        title.value = media.title as NSString
+        engine.setExternalMetadata([title])
         softwareLog.notice("Software playback opened session=\(self.media.id.uuidString, privacy: .public) title=\(self.media.title, privacy: .private)")
         if let position = media.reopenPosition {
             await engine.seek(to: position)
@@ -52,7 +57,10 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
     }
     func seek(to value: Double, resumeAfterSeek: Bool = false) {
         guard !stopped, value.isFinite, duration > 0 else { return }
-        let target = min(max(0, value), max(0, duration - 0.1))
+        // AetherEngine parks seeks within 0.5 seconds of EOF and rewinds on Play.
+        // Leave enough media to resume at the tail and let EOF finish the session.
+        let endMargin = engine.isLive ? 0.1 : 0.75
+        let target = min(max(0, value), max(0, duration - endMargin))
         seekTask?.cancel()
         seekTask = Task {
             await engine.seek(to: target)
@@ -94,7 +102,9 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
     func finish() {
         guard !stopped, !completed else { return }
         completed = true
-        if !CommandLine.arguments.contains("--no-playback-history"), let key = media.positionKey { positions.clear(key) }
+        if let key = media.positionKey {
+            positions.complete(key, duration: duration, subtitle: media.subtitleSelection, audio: media.audioSelection)
+        }
     }
     private func save() {
         guard restored, !stopped, !completed, !CommandLine.arguments.contains("--no-playback-history"),
@@ -142,11 +152,16 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
     @State private var scrubImageRequest: ScrubRequest?
     private var canAutoHideControls: Bool {
         #if os(tvOS)
-        // A native menu may temporarily take focus out of the transport.
-        playbackFocus == .timeline
+        // Native menu controls can take focus without updating this SwiftUI binding.
+        playbackFocus != .settings
         #else
         !tracksPresented
         #endif
+    }
+    private var controlsHideDeadline: Date? {
+        guard controlsVisible, !scrubbing, previewPosition == nil,
+              canAutoHideControls, engine.state == .playing else { return nil }
+        return lastInteraction.addingTimeInterval(5)
     }
     private struct ScrubRequest: Equatable {
         let seconds: Double
@@ -259,10 +274,14 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
             await model.start()
             while !Task.isCancelled {
                 model.tick(debug: showDebug, tracks: tracks)
-                if !scrubbing, previewPosition == nil, canAutoHideControls, engine.state == .playing,
-                   Date().timeIntervalSince(lastInteraction) > 5 { controlsVisible = false }
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             }
+        }
+        .task(id: controlsHideDeadline) { [deadline = controlsHideDeadline] in
+            guard let deadline else { return }
+            do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) } catch { return }
+            guard !Task.isCancelled else { return }
+            controlsVisible = false
         }
         .onChange(of: engine.state, initial: true) { _, state in
             #if os(tvOS)
@@ -327,6 +346,7 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         .onReceive(NotificationCenter.default.publisher(for: UIFocusSystem.didUpdateNotification)) { notification in
             if let context = notification.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext,
                !context.focusHeading.isEmpty {
+                if controlsVisible { lastInteraction = Date() }
                 restartPausedOLEDDimming()
             }
         }
@@ -397,6 +417,11 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
                 Spacer()
                 trackAndSettingsButtons
             }
+            .onMoveCommand { direction in
+                guard direction == .down, playbackFocus?.isTransportAction == true else { return }
+                playbackFocus = .timeline
+                activity()
+            }
             // The thumbnail occupies this space during a scrub. Keep the row in
             // layout so the timeline does not jump when scrubbing starts.
             .opacity(scrubbing ? 0 : 1)
@@ -421,7 +446,9 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         #endif
         return HStack(spacing: spacing) {
             #if os(tvOS)
-            PlaybackTracksButton(tracks: tracks, playbackFocus: $playbackFocus)
+            PlaybackTracksButton(tracks: tracks, playbackFocus: $playbackFocus) {
+                activity()
+            }
             #else
             PlaybackTracksButton(tracks: tracks) { presented in
                 tracksPresented = presented

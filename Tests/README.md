@@ -160,7 +160,7 @@ The live stage selects the saved profiles by ID.
 It checks the inventory of non-empty files, advancing video, pause/resume, forward and backward seeks,
 and matching sidecar discovery and reads. The SMB run also selects an alternate
 audio track for the `audio` fixture and checks that the `ass` fixture generates a
-subtitle bitmap. The `hardwareVP9` fixture exercises hardware-only decoding on both connections.
+subtitle bitmap. The `hardwareVP9` fixture checks VP9 through AetherEngine on macOS over both connections. The separate hardware probe covers the dedicated VideoToolbox decoder.
 Results are written to `build/AetherSoftwareTests/live-playback.log`.
 
 Check double-click full screen, scaling and idle control visibility separately

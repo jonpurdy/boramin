@@ -246,9 +246,12 @@ private final class MacPlaybackHostWindow: NSWindow {
         readiness = nil
         itemNotifications.append(NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, !self.stopped else { return }
+                guard let self, !self.stopped, !self.completed else { return }
                 self.completed = true
-                if let key = self.media.positionKey { PlaybackPositions.shared.clear(key) }
+                if let key = self.media.positionKey {
+                    PlaybackPositions.shared.complete(key, duration: self.media.info.duration,
+                                                      subtitle: self.media.subtitleSelection, audio: self.media.audioSelection)
+                }
                 self.close()
             }
         })

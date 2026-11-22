@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 
-/// Portable track identity stored only alongside an unfinished bookmark.
+/// Portable track identity saved with playback progress or a completed video.
 struct SavedTrackSelection: Codable, Equatable {
     enum Kind: String, Codable { case off, external, engine, native }
     let kind: Kind
@@ -96,7 +96,10 @@ struct PlaybackProgress {
 
     func save(_ seconds: Double, duration: Double, for key: String, subtitle: SavedSubtitleSelection? = nil, audio: SavedTrackSelection? = nil) {
         guard seconds.isFinite, duration.isFinite, duration > 0, seconds >= 0 else { return }
-        guard seconds > 0, seconds < duration else { clear(key); return }
+        guard seconds > 0, seconds < duration else {
+            if completions()[key] == nil { clear(key) }
+            return
+        }
         var records = defaults.dictionary(forKey: storageKey) as? [String: [String: Double]] ?? [:]
         var subtitles = defaults.dictionary(forKey: Self.subtitleStorageKey) as? [String: String] ?? [:]
         var resets = defaults.dictionary(forKey: "playbackResets.v1") as? [String: Double] ?? [:]
@@ -117,6 +120,7 @@ struct PlaybackProgress {
             for key in oldest.prefix(records.count - limit) { records.removeValue(forKey: key) }
         }
         defaults.set(records, forKey: storageKey)
+        applyCompletion(nil, for: key)
         if let encodedSubtitle { subtitles[key] = encodedSubtitle }
         subtitles = subtitles.filter { records[$0.key] != nil }
         defaults.set(subtitles, forKey: Self.subtitleStorageKey)
@@ -125,7 +129,40 @@ struct PlaybackProgress {
         if resets.removeValue(forKey:key) != nil { defaults.set(resets,forKey:"playbackResets.v1") }
     }
 
+    func complete(_ key: String, duration: Double, subtitle: SavedSubtitleSelection?, audio: SavedTrackSelection?) {
+        guard !CommandLine.arguments.contains("--no-playback-history") else { return }
+        let file = allFiles()[key] ?? completions()[key].flatMap(PlaybackFile.init(fields:))
+        let savedSubtitle = subtitle ?? subtitleSelection(for: key)
+        let savedAudio = audio ?? audioSelection(for: key)
+        clear(key)
+        guard let file else { return }
+        var fields = file.fields
+        if duration.isFinite, duration > 0 { fields["duration"] = String(duration) }
+        fields["subtitle"] = savedSubtitle?.encoded
+        fields["audio"] = savedAudio?.encoded
+        applyCompletion(fields, for: key, updated: Date().timeIntervalSince1970)
+    }
+
+    func completions() -> [String: [String: String]] {
+        defaults.dictionary(forKey: "playbackCompletions.v1") as? [String: [String: String]] ?? [:]
+    }
+
+    func applyCompletion(_ fields: [String: String]?, for key: String, updated: Double = 0) {
+        var records = completions()
+        let previous = records[key]
+        if var fields, let file = PlaybackFile(fields: fields), file.key == key, updated.isFinite {
+            fields["key"] = key
+            fields["completedAt"] = String(updated)
+            fields.removeValue(forKey: "seconds")
+            records[key] = fields
+        } else {
+            records.removeValue(forKey: key)
+        }
+        if records[key] != previous { defaults.set(records, forKey: "playbackCompletions.v1") }
+    }
+
     func clear(_ key: String) {
+        applyCompletion(nil, for: key)
         var records = defaults.dictionary(forKey: storageKey) ?? [:]
         records.removeValue(forKey: key)
         defaults.set(records, forKey: storageKey)
@@ -263,5 +300,24 @@ extension PlaybackPositions {
             let updated = records[key]?["updated"] ?? 0
             return WatchingVideo(id: key, file: files[key], progress: progress, lastSaved: updated.isFinite ? updated : 0)
         }.sorted { $0.lastSaved == $1.lastSaved ? $0.id < $1.id : $0.lastSaved > $1.lastSaved }
+    }
+}
+
+struct RecentlyWatchedVideo: Identifiable {
+    let file: PlaybackFile
+    let duration: Double?
+    let completedAt: Date
+    var id: String { file.key }
+}
+
+extension PlaybackPositions {
+    func recentlyWatched() -> [RecentlyWatchedVideo] {
+        let progress = allProgress()
+        return completions().compactMap { key, fields in
+            guard progress[key] == nil, let file = PlaybackFile(fields: fields),
+                  let timestamp = fields["completedAt"].flatMap(Double.init), timestamp.isFinite else { return nil }
+            return RecentlyWatchedVideo(file: file, duration: fields["duration"].flatMap(Double.init),
+                                        completedAt: Date(timeIntervalSince1970: timestamp))
+        }.sorted { $0.completedAt == $1.completedAt ? $0.id < $1.id : $0.completedAt > $1.completedAt }
     }
 }

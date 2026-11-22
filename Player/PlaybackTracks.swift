@@ -48,7 +48,14 @@ import AetherEngine
         self.backend = backend
         ownsSubtitles = subtitles == nil
         self.subtitles = subtitles ?? ExternalSubtitles(tracks: [])
-        self.subtitles.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &subscriptions)
+        // Caption frames render through their own observer. Refresh track controls only for menu state.
+        Publishers.MergeMany([
+            self.subtitles.$selection.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            self.subtitles.$embedded.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            self.subtitles.$ready.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            self.subtitles.$loading.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            self.subtitles.$error.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher()
+        ]).sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &subscriptions)
         Publishers.CombineLatest3(self.subtitles.$selection, self.subtitles.$embedded, self.subtitles.$ready)
             .receive(on: DispatchQueue.main).sink { [weak self] _ in self?.reconcileSubtitle() }.store(in: &subscriptions)
     }
@@ -371,11 +378,13 @@ struct PlaybackTracksButton: View {
     var supplementalOnly = false
     #if os(tvOS)
     var playbackFocus: FocusState<TVPlaybackFocus?>.Binding?
-    #endif
+    var onTrackSelected: () -> Void = {}
+    #else
     var onPresentationChanged: (Bool) -> Void = { _ in }
+    #endif
     var body: some View {
         #if os(tvOS)
-        TVPlaybackTrackMenus(tracks: tracks, playbackFocus: playbackFocus).equatable()
+        TVPlaybackTrackMenus(tracks: tracks, playbackFocus: playbackFocus, onTrackSelected: onTrackSelected).equatable()
         #else
         HStack {
             if supplementalOnly ? tracks.hasSourceAudioChoices : !tracks.audio.isEmpty { trackButton(.audio) }
@@ -424,11 +433,14 @@ private struct TVPlaybackTrackMenus: View, Equatable {
     private let tracks: PlaybackTracks
     private let playbackFocus: FocusState<TVPlaybackFocus?>.Binding?
     private let hasPlaybackFocusBinding: Bool
+    private let onTrackSelected: () -> Void
     private let audio: [Row<Int>]
     private let subtitles: [Row<String>]
 
-    init(tracks: PlaybackTracks, playbackFocus: FocusState<TVPlaybackFocus?>.Binding?) {
+    init(tracks: PlaybackTracks, playbackFocus: FocusState<TVPlaybackFocus?>.Binding?,
+         onTrackSelected: @escaping () -> Void) {
         self.tracks = tracks
+        self.onTrackSelected = onTrackSelected
         self.playbackFocus = playbackFocus
         hasPlaybackFocusBinding = playbackFocus != nil
         audio = tracks.audio.map {
@@ -450,7 +462,10 @@ private struct TVPlaybackTrackMenus: View, Equatable {
                 focusedMenu(.audio) {
                     Menu {
                         ForEach(audio) { row in
-                            Button { tracks.selectAudio(row.id) } label: { trackLabel(row) }
+                            Button {
+                                tracks.selectAudio(row.id)
+                                onTrackSelected()
+                            } label: { trackLabel(row) }
                                 .disabled(!row.supported)
                         }
                     } label: {
@@ -462,7 +477,10 @@ private struct TVPlaybackTrackMenus: View, Equatable {
             focusedMenu(.subtitles) {
                 Menu {
                     ForEach(subtitles) { row in
-                        Button { tracks.subtitles.select(row.id) } label: { trackLabel(row) }
+                        Button {
+                            tracks.subtitles.select(row.id)
+                            onTrackSelected()
+                        } label: { trackLabel(row) }
                     }
                 } label: {
                     menuIcon("Subtitles", symbol: "captions.bubble")

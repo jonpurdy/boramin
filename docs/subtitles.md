@@ -23,7 +23,7 @@ Matching tracks appear as **SRT — External**, **VTT — External**, etc.; lang
 
 ### Embedded ASS/SSA
 
-MKV uses AetherEngine automatically except VP9. VP9 MKV now uses BoraMin's original hardware decoder and native AVKit controls; it retains external subtitle support but does not expose AetherEngine's embedded subtitle/audio selections. Other MKVs use the engine's native AVPlayer where supported and its software fallback otherwise.
+MKV uses AetherEngine, including VP9 on iOS and Mac. On tvOS, VP9 MKV uses BoraMin’s dedicated hardware decoder and native AVKit controls with external subtitle support. AetherEngine exposes embedded subtitle and audio selections on its own playback routes.
 
 The engine probes embedded tracks before loading. Only an MKV with at least one ASS/SSA track enables raw ASS markup and the libass coordinator. For these files the engine's plain native subtitle renditions are disabled to prevent duplicate/unformatted ASS captions.
 

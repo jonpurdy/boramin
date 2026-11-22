@@ -332,6 +332,7 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
             let media = try await PreparedMedia.stream(session: manager, path: file.path, size: file.size,
                 title: file.name, directory: Self.cache, cancellation: flag, positionKey: Self.diagnosticPlaybackHistoryEnabled ? file.key : nil)
             if flag.cancelled || Task.isCancelled { media.streaming?.stop(); throw CancellationError() }
+            if media.positionKey != nil { PlaybackPositions.shared.remember(file) }
             let key = MediaMetadataCache.key(server: URL(string: file.server)!, connectionID: file.connectionID, share: file.share, path: file.path, size: file.size)
             let modified = attributes.modified
             metadataCache.save(duration: media.info.duration, codecs: media.codecs, modified: modified, for: key)

@@ -39,6 +39,7 @@ import AMSMB2
         guard let backend = transport.aetherPlayback, (backend.player == nil) == software else {
             throw PlayerError("PGS fixture used the wrong playback route")
         }
+        try require(backend.engine.softwareNowPlayingActive == software, "Now Playing ownership did not match the AetherEngine route")
         let player = backend.player
         let item = player?.currentItem
         try require(backend.styledSubtitles == nil && transport.externalSubtitles == nil, "PGS fixture unexpectedly has ASS/external rendering")
@@ -80,6 +81,8 @@ import AMSMB2
         if software { backend.engine.play() }
         try await wait("PGS pixels after seek") { backend.engine.sourceTime >= 7 && captionPixels() >= 1000 }
         if software {
+            transport.stop()
+            try await wait("closing software playback releases Now Playing") { !backend.engine.softwareNowPlayingActive }
             print("PASS software Aether PGS renders from playback packets with forward prefetch off; Off, reselection and seek")
             return
         }

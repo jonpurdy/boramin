@@ -84,9 +84,13 @@ import AetherEngine
                 firstSaved = saved.seconds
                 print("PASS software frames, resume, pause, audio switch, forward/backward seek, close/save/stop")
             } else {
-                backend.engine.play()
-                await backend.engine.seek(to: media.info.duration - 0.5)
-                try await wait("completion dismisses window") { closed }
+                let scrubModel = AetherSoftwareModel(media: media, backend: backend, positions: positions)
+                backend.engine.pause()
+                scrubModel.seek(to: scrubModel.duration - 0.2, resumeAfterSeek: true)
+                try await wait("near-end scrub resumes at the tail or completes") {
+                    closed || (backend.engine.state == .playing && backend.engine.currentTime > scrubModel.duration - 2)
+                }
+                try await wait("completion dismisses window after near-end scrub") { closed }
                 guard positions.progress(for: key) == nil, backend.engine.state == .idle else {
                     throw PlayerError("Completion did not clear bookmark and stop.")
                 }

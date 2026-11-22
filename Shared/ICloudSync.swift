@@ -166,6 +166,12 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
         for (key, updated) in resets where updated.isFinite && updated >= (bookmarks[key]?["updated"] ?? 0) {
             result[id("position",key)] = Snapshot(kind:"position",fields:["key":key],state:"reset",updated:Date(timeIntervalSince1970:updated))
         }
+        for (key, var fields) in PlaybackPositions(defaults: defaults).completions() {
+            guard let updated = fields.removeValue(forKey: "completedAt").flatMap(Double.init), updated.isFinite,
+                  updated >= (resets[key] ?? 0), updated >= (bookmarks[key]?["updated"] ?? 0) else { continue }
+            result[id("position", key)] = Snapshot(kind: "position", fields: fields, state: "completed",
+                                                   updated: Date(timeIntervalSince1970: updated))
+        }
         if defaults.persistentDomain(forName:Bundle.main.bundleIdentifier ?? "")?["displayAllFiles"] != nil {
             result[id("setting","displayAllFiles")] = Snapshot(kind:"setting",fields:["displayAllFiles":defaults.bool(forKey:"displayAllFiles") ? "true":"false"])
         }
@@ -216,7 +222,7 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
                               updated:metadataUpgrade ? Date() : (snapshot.updated ?? (initial ? Date(timeIntervalSince1970:0) : Date())),operation:UUID().uuidString)
             state.items[key] = Item(value:value,systemFields:state.items[key]?.systemFields)
             state.pending.insert(key)
-            urgent = urgent || snapshot.kind != "position" || snapshot.state == "reset"
+            urgent = urgent || snapshot.kind != "position" || snapshot.state != "inProgress"
             changed = true
         }
         if !initial {
@@ -434,6 +440,9 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
             if resets.count>500 {
                 for key in resets.keys.sorted(by:{ resets[$0]! > resets[$1]! }).dropFirst(500) { resets.removeValue(forKey:key) }
             }
+            let history = PlaybackPositions(defaults: defaults)
+            history.applyCompletion(value.state == "completed" ? f : nil, for: key,
+                                    updated: value.updated.timeIntervalSince1970)
             if positions != previousPositions { defaults.set(positions,forKey:"playbackPositions.v1") }
             if resets != previousResets { defaults.set(resets,forKey:"playbackResets.v1") }
             PlaybackPositions(defaults: defaults).applySyncedAudio(value.state == "inProgress" ? f["audio"] : nil, for: key)

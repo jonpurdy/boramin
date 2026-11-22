@@ -40,7 +40,7 @@ Important: app-created Keychain items do not synchronize through iCloud on tvOS.
 | --- | --- |
 | ServerProfile | Stable UUID; display name, host/IP, port, username, domain, optional preferred share, encrypted password; operation/version metadata. |
 | Favorite | Stable server-profile ID, share, relative folder path, optional display name; deletion state and edit metadata. Deduplicate by server/share/path. |
-| PlaybackPosition | File identity, seconds, duration, update metadata, and explicit state: inProgress, reset, or completed. |
+| PlaybackPosition | File identity, update metadata, and explicit state: inProgress, reset, or completed. In-progress records include a resume position. Completed records include the file metadata needed for Recently Viewed. |
 | Settings | Small preferences such as displayAllFiles. Device navigation/focus and active playback sessions stay local. |
 
 Use CKRecord.encryptedValues for passwords and other sensitive server/account/path fields from the beginning. Use opaque record IDs; do not put hostnames, passwords or readable paths into IDs. CloudKit cannot index encrypted fields, so fetch zone changes and perform lookups/sorting locally. Private records are available to their owning iCloud account; development and production databases are separate.
@@ -55,7 +55,7 @@ The local ordinary database/preferences must not contain passwords. Resolve the 
 - Fetch on launch/foreground and request a send after important actions. Periodic cloud synchronization is asynchronous, not a guarantee of an immediate device-to-device handoff. Use remote notifications for background change hints and refresh on foreground regardless.
 - Preserve existing 15-second *local* playback checkpoints. Coalesce cloud updates (for example once per minute while playing), and request a send when pausing/exiting/backgrounding, resetting, or completing. App suspension may interrupt an immediate upload, so the pending operation must survive relaunch.
 - Merge independent records individually. For a given bookmark, use versioned user actions with updatedAt and a stable operation/device tie-breaker; detect server record conflicts and compare edits rather than blindly overwriting the server. Document device-clock limitations of a simple timestamp policy. Never take the maximum playback position: rewinding and rewatching must work.
-- Reset/completion are explicit newer operations, not merely absent bookmarks. Preserve sufficient deletion/version history so a delayed offline checkpoint cannot resurrect a reset or a removed favorite. Locally a reset/completed record produces no filename prefix and starts at zero.
+- Reset and completion are explicit newer operations. Completion records carry the remote file metadata, completion timestamp, duration when known, and selected tracks. They have no resume position. A new in-progress checkpoint replaces the completion on the same CloudKit record. Preserve sufficient deletion/version history so a delayed offline checkpoint cannot resurrect a reset or a removed favorite. Locally a reset/completed record produces no filename prefix and starts at zero.
 - Do not seek a video that is currently playing because another device sent a bookmark. Apply the merged position next time the video is opened.
 - Keep local/offline operation available when iCloud is signed out, unavailable, or disabled. Distinguish queued sync from completed sync in Settings.
 

@@ -436,6 +436,22 @@ extension PlaybackFile {
     }
 }
 
+enum WatchingSection: Hashable {
+    case current, recent
+}
+
+struct WatchingSectionPicker: View {
+    @Binding var selection: WatchingSection
+
+    var body: some View {
+        Picker("Watching", selection: $selection) {
+            Text("Currently Watching").tag(WatchingSection.current)
+            Text("Recently Viewed").tag(WatchingSection.recent)
+        }
+        .pickerStyle(.segmented)
+    }
+}
+
 struct WatchingPlaybackDetails: View {
     let file: PlaybackFile
     let duration: Double

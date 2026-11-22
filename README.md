@@ -16,11 +16,14 @@ Hardware VP9 playback: for those of us with older Apple TVs (like 4K 2nd Gen (20
 
 ## Features
 
+On iOS, use the bottom tab bar to switch between Favorites, Watching, Connections, and Settings. Folder lists include a row for going back or up one level.
+
 - **No metadata:** this is not Plex or Infuse. It doesn't look up IMDB info or match files to shows.
 - **Connections:** save SMB shares/folders or HTTP(S) as connections. Connections open on demand and reconnect for browsing when needed.
 - **Favorites:** save folder/share paths. Favorite selected folders for quick access.
 - **iCloud sync:** synchronize saved connections, credentials, favorites, and playback positions of watching videos.
-- **Watching:** resume watching videos you didn't have time to finish.
+- **Watching → Currently Watching:** resume unfinished videos from their saved positions.
+- **Watching → Recently Viewed:** replay completed videos, ordered by completion time. Recently Viewed syncs through iCloud. Saving a resume position during a replay moves the video back to Currently Watching. Use **Reset Playback** in the context menu to remove a video from the list.
 - **Codec labels:** File lists show the detected video codec and the first audio codec before the duration. A suffix such as `AAC +2` means two more audio tracks are available. **Show Debug Info** shows each codec on its own line during playback.
 - **Long filenames (tvOS):** Files and Watching keep unfocused filenames on one line. When a filename expands on focus, the row highlight grows with it.
 - **Folder sorting (tvOS):** choose **List View sort by…** in Settings to sort folder contents by filename or date. Date uses SMB creation time when available and modification time otherwise. Items without a date appear last. This setting is saved on Apple TV. The navigation title shows the current folder name.
@@ -29,7 +32,7 @@ Hardware VP9 playback: for those of us with older Apple TVs (like 4K 2nd Gen (20
 
 ## Playback Engines
 
-- **VP9 in MKV / MP4 / M4V / MOV / WebM:** the original hardware VideoToolbox decoder and separate video layer, with AVKit controls.
+- **VP9 in MKV / MP4 / M4V / MOV / WebM:** Apple TV uses the dedicated VideoToolbox decoder and separate video layer with AVKit controls. iOS and Mac use AetherEngine.
 - **MP4 / M4V / MOV:** native AVPlayer playback
 - **Other formats:** AetherEngine handles this; uses native AVPlayer when supported, otherwise its software video surface with app-written controls built from standard SwiftUI components.
 

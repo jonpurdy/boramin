@@ -99,6 +99,8 @@ final class AetherMKVPlayback {
         let engine = try AetherEngine()
         engine.logTag = "BoraMin-Aether"
         engine.backgroundPlaybackEnabled = false
+        // The software surface has no AVKit player to receive AirPods transport commands.
+        engine.ownsSoftwareNowPlaying = true
         var options = LoadOptions()
         if forceBoraMinUI { options.preferredDecodePath = .software }
         options.autoplay = false

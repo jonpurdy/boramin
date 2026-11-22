@@ -28,6 +28,8 @@ struct BrowserScreen: View {
     @StateObject private var favoriteBrowser = Browser()
     @StateObject private var watchingBrowser = Browser()
     @State private var watching = PlaybackPositions.shared.watching()
+    @State private var watchingSection: WatchingSection = .current
+    @State private var recentlyWatched = PlaybackPositions.shared.recentlyWatched()
     @State private var watchingFileToDelete: PlaybackFile?
     @StateObject private var favorites = Favorites()
     @StateObject private var cloud = ICloudSync.shared
@@ -44,18 +46,29 @@ struct BrowserScreen: View {
     #endif
     @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
+    private enum LibraryTab: Hashable { case favorites, watching, connections, settings }
+    @State private var selectedTab: LibraryTab = .favorites
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     #endif
     @Namespace private var listingFocus
     @FocusState private var focusedHome: Destination?
     private var browser: Browser {
+        #if os(iOS)
+        switch selectedTab {
+        case .favorites: return favoriteBrowser
+        case .watching: return watchingBrowser
+        case .connections, .settings: return filesBrowser
+        }
+        #else
         switch navigation.last {
         case .favorites, .favoriteFiles: return favoriteBrowser
         case .watching: return watchingBrowser
         default: return filesBrowser
         }
+        #endif
     }
-    private var visibleEntries: [BrowserEntry] {
+    private func visibleEntries(in browser: Browser) -> [BrowserEntry] {
         let entries = browser.entries.filter { displayAllFiles || $0.directory || $0.playable }
         #if os(tvOS)
         return entries.sorted(by: folderSortOrder.precedes)
@@ -63,13 +76,11 @@ struct BrowserScreen: View {
         return entries
         #endif
     }
-    private var firstFocusableEntry: String? {
-        visibleEntries.first { $0.directory || $0.playable }?.id
-    }
-    private var atFavoriteRoot: Bool {
-        guard case .favoriteFiles(let favorite) = navigation.last else { return false }
+    private func atFavoriteRoot(_ destination: Destination, browser: Browser) -> Bool {
+        guard case .favoriteFiles(let favorite) = destination else { return false }
         return browser.share == favorite.share && browser.path == favorite.path
     }
+    #if os(tvOS)
     private var navigationPath: Binding<[Destination]> {
         Binding(get: { navigation }, set: { destinations in
             // Reset before presenting the screen: its foreground task must not
@@ -80,8 +91,9 @@ struct BrowserScreen: View {
             navigation = destinations
         })
     }
-    private var title: String {
-        switch navigation.last {
+    #endif
+    private func title(for destination: Destination, browser: Browser) -> String {
+        switch destination {
         case .files, .favoriteFiles:
             if browser.isShareListing { return "Connections" }
             #if os(tvOS)
@@ -93,7 +105,6 @@ struct BrowserScreen: View {
         case .watching: return "Watching"
         case .settings: return "Settings"
         case .connections: return "Connections"
-        case nil: return "BoraMin"
         }
     }
     #if os(tvOS)
@@ -104,26 +115,7 @@ struct BrowserScreen: View {
     }
     #endif
     var body: some View {
-        NavigationStack(path: navigationPath) {
-            home
-                .navigationDestination(for: Destination.self) { destination in
-                    Group {
-                        switch destination {
-                        case .files, .favoriteFiles: files
-                        case .favorites: favoritesList
-                        case .watching: watchingList
-                        case .settings: settings
-                        case .connections: ConnectionsList()
-                        }
-                    }
-                    .navigationTitle(title)
-                }
-                #if os(tvOS)
-                .navigationTitle("")
-                #else
-                .navigationTitle("BoraMin")
-                #endif
-        }
+        libraryNavigation
         #if os(tvOS)
         .modifier(TopShelfLifecycle(busy: tvBrowsingBusy || tvPlaying,
                                     loading: tvBrowsingBusy || tvMetadataLoading, playing: tvPlaying))
@@ -132,6 +124,7 @@ struct BrowserScreen: View {
             guard url.scheme == "boramin", url.host == "watching",
                   let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "id" })?.value else { return }
             watching = PlaybackPositions.shared.watching()
+            watchingSection = .current
             navigation = [.watching]
             if let file = watching.first(where: { $0.id == id })?.file {
                 watchingBrowser.openWatching(file)
@@ -146,6 +139,9 @@ struct BrowserScreen: View {
             #endif
             cloud.activate()
             filesBrowser.runSmokeTestIfRequested()
+            #if os(iOS)
+            if filesBrowser.busy || filesBrowser.playing != nil { selectedTab = .connections }
+            #endif
             if CommandLine.arguments.contains("--icloud-sync-check") {
                 await cloud.runPreferenceCheckIfRequested()
                 await cloud.synchronize()
@@ -156,6 +152,7 @@ struct BrowserScreen: View {
         .onReceive(NotificationCenter.default.publisher(for:ICloudSync.dataChanged)) { _ in
             favorites.reload()
             watching = PlaybackPositions.shared.watching()
+            recentlyWatched = PlaybackPositions.shared.recentlyWatched()
             #if os(tvOS)
             TopShelfPublisher.refresh()
             #endif
@@ -168,6 +165,7 @@ struct BrowserScreen: View {
                 .debounce(for: .milliseconds(100), scheduler: RunLoop.main)) { _ in
                     favorites.reload()
                     watching = PlaybackPositions.shared.watching()
+                    recentlyWatched = PlaybackPositions.shared.recentlyWatched()
                     #if os(tvOS)
                     TopShelfPublisher.refresh()
                     #endif
@@ -210,12 +208,81 @@ struct BrowserScreen: View {
         #endif
         .background(Color.browserBackground.ignoresSafeArea())
         #if os(tvOS)
-        .modifier(TVOLEDMode(active: !tvPlaying, location: navigation.count))
+        .modifier(TVOLEDMode(active: !tvPlaying, location: navigation.count,
+                             watchingSection: navigation.last == .watching ? watchingSection : nil))
         #endif
         .tvBackgroundActivityIndicator()
     }
+    private var libraryNavigation: some View {
+        #if os(iOS)
+        TabView(selection: $selectedTab) {
+            Tab("Favorites", systemImage: "star", value: .favorites) {
+                NavigationStack(path: $navigation) {
+                    favoritesList
+                        .navigationTitle("Favorites")
+                        .navigationBarTitleDisplayMode(.large)
+                        .navigationDestination(for: Destination.self) { destination in
+                            if case .favoriteFiles = destination {
+                                files(browser: favoriteBrowser, destination: destination, isActive: selectedTab == .favorites)
+                                    .navigationTitle(title(for: destination, browser: favoriteBrowser))
+                                    .navigationBarTitleDisplayMode(.large)
+                                    .navigationBarBackButtonHidden(favoriteBrowser.connected)
+                            } else if destination == .connections {
+                                ConnectionsList()
+                                    .toolbar(.visible, for: .navigationBar)
+                                    .navigationBarTitleDisplayMode(.large)
+                            }
+                        }
+                }
+                .environment(\.horizontalSizeClass, horizontalSizeClass)
+            }
+            Tab("Watching", systemImage: "play.rectangle", value: .watching) {
+                NavigationStack {
+                    watchingScreen
+                        .toolbar(.hidden, for: .navigationBar)
+                }
+                    .environment(\.horizontalSizeClass, horizontalSizeClass)
+            }
+            Tab("Connections", systemImage: "network", value: .connections) {
+                NavigationStack {
+                    files(browser: filesBrowser, destination: .files, isActive: selectedTab == .connections)
+                        .navigationTitle(filesBrowser.showingConnections ? "Connections" : title(for: .files, browser: filesBrowser))
+                        .navigationBarTitleDisplayMode(.large)
+                }
+                .environment(\.horizontalSizeClass, horizontalSizeClass)
+            }
+            Tab("Settings", systemImage: "gearshape", value: .settings) {
+                NavigationStack {
+                    settings
+                        .navigationTitle("Settings")
+                        .navigationBarTitleDisplayMode(.large)
+                }
+                    .environment(\.horizontalSizeClass, horizontalSizeClass)
+            }
+        }
+        .environment(\.horizontalSizeClass, .compact)
+        #else
+        NavigationStack(path: navigationPath) {
+            home.navigationDestination(for: Destination.self) { destination in
+                Group {
+                    switch destination {
+                    case .files: files(browser: filesBrowser, destination: destination)
+                    case .favoriteFiles: files(browser: favoriteBrowser, destination: destination)
+                    case .favorites: favoritesList
+                    case .watching: watchingScreen
+                    case .settings: settings
+                    case .connections: ConnectionsList()
+                    }
+                }
+                .navigationTitle(title(for: destination, browser: browser))
+            }
+            .navigationTitle("")
+        }
+        #endif
+    }
+
+    #if os(tvOS)
     private var home: some View {
-        #if os(tvOS)
         HStack(spacing: 70 * homeScale) {
             homeLink("Favorites", symbol: "star", destination: .favorites)
             homeLink("Watching", symbol: "play.rectangle", destination: .watching)
@@ -224,16 +291,6 @@ struct BrowserScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.browserBackground)
-        #else
-        List {
-            NavigationLink(value: Destination.favorites) { Label("Favorites", systemImage: "star") }
-            NavigationLink(value: Destination.watching) { Label("Watching", systemImage: "play.rectangle") }
-            NavigationLink(value: Destination.files) { Label("Connections", systemImage: "network") }
-            NavigationLink(value: Destination.settings) { Label("Settings", systemImage: "gearshape") }
-        }
-        .navigationTitle("BoraMin")
-        .background(Color.browserBackground)
-        #endif
     }
     private let homeScale: CGFloat = 0.65
     private func homeLink(_ name: String, symbol: String, destination: Destination) -> some View {
@@ -253,9 +310,12 @@ struct BrowserScreen: View {
         .hoverEffectDisabled()
         .focused($focusedHome, equals: destination)
     }
-    private var files: some View {
-        Group {
-            if navigation.last == .files && browser.showingConnections {
+    #endif
+    private func files(browser: Browser, destination: Destination, isActive: Bool = true) -> some View {
+        let entries = visibleEntries(in: browser)
+        let firstFocusableEntry = entries.first { $0.directory || $0.playable }?.id
+        return Group {
+            if destination == .files && browser.showingConnections {
                 ConnectionsList(onOpen: { filesBrowser.openConnection($0) })
             } else if !browser.connected {
                 ContentUnavailableView {
@@ -264,7 +324,7 @@ struct BrowserScreen: View {
                     Text(browser.connectionError ?? "Choose a saved connection or add one in Settings.")
                 } actions: {
                     Button("Retry") { Task { await browser.automaticallyConnect(retry: true) } }
-                    Button("Connections") { if navigation.last == .files { browser.showConnections() } else { navigation.append(.connections) } }
+                    Button("Connections") { if destination == .files { browser.showConnections() } else { navigation.append(.connections) } }
                     if let id = browser.connectionID, let saved = ConnectionPreferences.shared.connection(id: id) {
                         ConnectionEditButton(connection: saved)
                     }
@@ -273,7 +333,7 @@ struct BrowserScreen: View {
             else {
                     List {
                         Group {
-                        Button(atFavoriteRoot ? "Back to Favorites" : (browser.path.isEmpty ? "Back" : "Parent folder"), systemImage: "chevron.left") { navigateBack() }
+                        Button(atFavoriteRoot(destination, browser: browser) ? "Back to Favorites" : (browser.path.isEmpty ? "Back" : "Parent folder"), systemImage: "chevron.left") { navigateBack(from: destination, browser: browser) }
                             .browserDefaultFocus(browser.isShareListing ? browser.shares.isEmpty : firstFocusableEntry == nil, in: listingFocus)
                         if browser.isShareListing {
                             ForEach(browser.shares, id: \.self) { share in
@@ -294,7 +354,7 @@ struct BrowserScreen: View {
                             }
                             if browser.shares.isEmpty { Text("No shares found. Reconnect with a share name.") }
                         } else {
-                            ForEach(visibleEntries) { entry in
+                            ForEach(entries) { entry in
                                 Button {
                                     if entry.directory { browser.openDirectory(entry.path) }
                                     else if entry.playable { browser.play(entry) }
@@ -313,7 +373,7 @@ struct BrowserScreen: View {
                                                 Button("Speed test…", systemImage: "speedometer") { speedTestEntry = entry }
                                             }
                                             if entry.playable {
-                                                Button("Reset playback", systemImage: "arrow.counterclockwise") {
+                                                Button("Reset Playback", systemImage: "arrow.counterclockwise") {
                                                     browser.resetPlayback(entry)
                                                 }
                                                 .disabled(entry.progress == nil)
@@ -322,7 +382,7 @@ struct BrowserScreen: View {
                                         }
                                     }
                             }
-                            if visibleEntries.isEmpty {
+                            if entries.isEmpty {
                                 Text(browser.entries.isEmpty ? "This folder is empty." : "No playable media in this folder.")
                             }
                         }
@@ -337,13 +397,13 @@ struct BrowserScreen: View {
                     .id([browser.host, browser.share, browser.path, displayAllFiles ? "all" : "media"])
                     .browserExitCommand {
                         guard !browser.busy, browser.playing == nil else { return }
-                        navigateBack()
+                        navigateBack(from: destination, browser: browser)
                     }
             }
         }
         .background(Color.browserBackground.ignoresSafeArea())
-        .task(id: scenePhase) {
-            guard scenePhase == .active, !browser.showingConnections else { return }
+        .task(id: isActive ? scenePhase : nil) {
+            guard isActive, scenePhase == .active, !browser.showingConnections else { return }
             if browser.connected { browser.refreshConnection() }
             else { await browser.automaticallyConnect() }
         }
@@ -493,6 +553,52 @@ struct BrowserScreen: View {
         }
         .background(Color.browserBackground.ignoresSafeArea())
     }
+    private var watchingScreen: some View {
+        VStack(spacing: 0) {
+            WatchingSectionPicker(selection: $watchingSection)
+                #if os(tvOS)
+                .fixedSize(horizontal: true, vertical: false)
+                #endif
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+            Group {
+                switch watchingSection {
+                case .current: watchingList
+                case .recent: recentlyWatchedList
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+    private var recentlyWatchedList: some View {
+        Group {
+            if recentlyWatched.isEmpty {
+                ContentUnavailableView("No Completed Videos", systemImage: "clock")
+            } else {
+                List(recentlyWatched) { video in
+                    Button {
+                        watchingBrowser.openWatching(video.file)
+                    } label: {
+                        mediaRow(symbol: "film", name: video.file.name, location: video.file.currentFolderLocation) {
+                            WatchingPlaybackDetails(file: video.file, duration: video.duration ?? 0, browser: watchingBrowser)
+                        }
+                    }
+                    .browserMediaRowButton()
+                    .contextMenu {
+                        Button("Reset Playback", systemImage: "arrow.counterclockwise") {
+                            PlaybackPositions.shared.clear(video.id)
+                            recentlyWatched = PlaybackPositions.shared.recentlyWatched()
+                        }
+                    }
+                }
+                .listStyle(.plain)
+                .font(listPrimaryFont)
+                .buttonBorderShape(.roundedRectangle)
+            }
+        }
+        .background(Color.browserBackground.ignoresSafeArea())
+        .onAppear { recentlyWatched = PlaybackPositions.shared.recentlyWatched() }
+    }
     private var watchingList: some View {
         Group {
             if watching.isEmpty {
@@ -591,13 +697,13 @@ struct BrowserScreen: View {
                 .disabled(favorites.contains(location))
         }
     }
-    private func navigateBack() {
+    private func navigateBack(from destination: Destination, browser: Browser) {
         guard !browser.busy, browser.playing == nil else { return }
-        if atFavoriteRoot {
+        if atFavoriteRoot(destination, browser: browser) {
             navigation.removeLast()
-        } else if navigation.last == .files && !browser.showingConnections && browser.path.isEmpty && browser.share.isEmpty {
+        } else if destination == .files && !browser.showingConnections && browser.path.isEmpty && browser.share.isEmpty {
             browser.showConnections()
-        } else if navigation.last == .files && !browser.showingConnections && browser.path.isEmpty && !browser.directShare.isEmpty {
+        } else if destination == .files && !browser.showingConnections && browser.path.isEmpty && !browser.directShare.isEmpty {
             browser.showConnections()
         } else if !browser.path.isEmpty || (!browser.share.isEmpty && browser.directShare.isEmpty) {
             browser.back()
@@ -779,6 +885,7 @@ enum OLEDDimming: Int, CaseIterable {
 private struct TVOLEDMode: ViewModifier {
     let active: Bool
     let location: Int
+    let watchingSection: WatchingSection?
     @AppStorage("oledMode") private var enabled = false
     @AppStorage(OLEDDimming.key) private var dimming = OLEDDimming.defaultValue
     @Environment(\.scenePhase) private var phase
@@ -806,6 +913,7 @@ private struct TVOLEDMode: ViewModifier {
                 withAnimation(.easeInOut(duration: 0.3)) { dimmed = true }
             }
             .onChange(of: location) { _, _ in wake() }
+            .onChange(of: watchingSection) { _, _ in wake() }
             .onReceive(NotificationCenter.default.publisher(for: UIFocusSystem.didUpdateNotification)) { _ in wake() }
             .onReceive(NotificationCenter.default.publisher(for: UIFocusSystem.movementDidFailNotification)) { _ in wake() }
             .simultaneousGesture(TapGesture().onEnded { wake() })

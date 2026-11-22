@@ -150,7 +150,7 @@ private final class ProbeFrames: @unchecked Sendable {
                     print("START \(label) \(fixture.file)")
                     do {
                         let route = try await verifyLiveFile(session, path: path, subtitle: fixture.subtitle,
-                            hardwareVP9: fixture.role == "hardwareVP9",
+                            expectVP9: fixture.role == "hardwareVP9",
                             checkASS: kind == .smb && fixture.role == "ass",
                             checkAudio: kind == .smb && fixture.role == "audio")
                         print("PASS \(label) \(fixture.file) [\(route)]")
@@ -170,7 +170,7 @@ private final class ProbeFrames: @unchecked Sendable {
         guard failures == 0 else { throw LiveCheckError("Live playback suite has \(failures) failed or incomplete checks.") }
     }
 
-    static func verifyLiveFile(_ session: RemoteSession, path: String, subtitle: String?, hardwareVP9: Bool,
+    static func verifyLiveFile(_ session: RemoteSession, path: String, subtitle: String?, expectVP9: Bool,
                                checkASS: Bool, checkAudio: Bool) async throws -> String {
         let entry = try await session.attributes(path: path)
         let media = try await PreparedMedia.stream(session: session, path: path, size: entry.size,
@@ -189,18 +189,17 @@ private final class ProbeFrames: @unchecked Sendable {
             }
             subtitleTrackID = track.id
         }
-        if hardwareVP9, (!media.usesSampleBufferVideo || media.info.vp9 == 0) {
-            throw LiveCheckError("Expected dedicated VP9 hardware playback.")
+        if expectVP9, media.info.vp9 == 0 {
+            throw LiveCheckError("Expected the fixture to contain VP9 video.")
         }
-        let backend = media.streaming?.aetherPlayback
-        if !hardwareVP9, backend == nil {
-            throw LiveCheckError("Expected AetherEngine playback for this fixture.")
+        guard let backend = media.streaming?.aetherPlayback, !media.usesSampleBufferVideo else {
+            throw LiveCheckError("Expected AetherEngine playback on macOS.")
         }
         MacPlaybackWindow.present(media: media) { }
         let frames = ProbeFrames()
-        let engine = backend?.engine
-        engine?.setSoftwareVideoFrameTimeObserver { frames.record($0) }
-        defer { engine?.setSoftwareVideoFrameTimeObserver(nil) }
+        let engine = backend.engine
+        engine.setSoftwareVideoFrameTimeObserver { frames.record($0) }
+        defer { engine.setSoftwareVideoFrameTimeObserver(nil) }
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
         var attachedItem: AVPlayerItem?
         func displayedBuffer(in layer: CALayer) -> CVPixelBuffer? {
@@ -230,27 +229,15 @@ private final class ProbeFrames: @unchecked Sendable {
                           let player = (controller.window?.contentView as? MacPlayerView)?.player,
                           let item = player.currentItem {
                     let time = player.currentTime()
-                    var frame: Double?
-                    var pixel: CVPixelBuffer?
-                    if let video = controller.sampleVideo {
-                        if let displayed = video.layer.sampleBufferRenderer.displayedPixelBuffer(),
-                           abs(video.queuedTime - time.seconds) < 1 {
-                            pixel = displayed
-                            frame = video.queuedTime
-                        }
-                    } else if !hardwareVP9 {
-                        if attachedItem !== item {
-                            attachedItem?.remove(output)
-                            item.add(output)
-                            attachedItem = item
-                        }
-                        var displayedTime = CMTime.invalid
-                        if let displayed = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: &displayedTime) {
-                            pixel = displayed
-                            frame = displayedTime.seconds
-                        }
+                    if attachedItem !== item {
+                        attachedItem?.remove(output)
+                        item.add(output)
+                        attachedItem = item
                     }
-                    if let pixel, let frame, frame >= target - 0.25, frame < target + 5 {
+                    var displayedTime = CMTime.invalid
+                    if let pixel = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: &displayedTime),
+                       displayedTime.seconds >= target - 0.25, displayedTime.seconds < target + 5 {
+                        let frame = displayedTime.seconds
                         if let firstFrame, let firstPixel, frame > firstFrame + 0.25, firstPixel !== pixel { return }
                         if firstFrame == nil {
                             firstFrame = frame
@@ -280,16 +267,15 @@ private final class ProbeFrames: @unchecked Sendable {
             }
             tracks.selectAudio(alternate.id)
             for _ in 0..<100 {
-                if engine?.activeAudioTrackIndex == alternate.id, engine?.state == .playing { break }
+                if engine.activeAudioTrackIndex == alternate.id, engine.state == .playing { break }
                 try await Task.sleep(for: .milliseconds(100))
             }
-            guard engine?.activeAudioTrackIndex == alternate.id, engine?.state == .playing else {
+            guard engine.activeAudioTrackIndex == alternate.id, engine.state == .playing else {
                 throw LiveCheckError("Audio selection did not resume playback.")
             }
         }
         let targets = [min(60, media.info.duration / 2), 3.0]
-        if MacSoftwarePlaybackWindow.current != nil, let engine {
-            guard !hardwareVP9 else { throw LiveCheckError("Expected dedicated VP9 hardware playback.") }
+        if MacSoftwarePlaybackWindow.current != nil {
             engine.togglePlayPause()
             // Allow the software clock to publish its final position after the pause request.
             // Require a continuous stationary interval before accepting the pause.
@@ -348,9 +334,8 @@ private final class ProbeFrames: @unchecked Sendable {
         } else {
             throw LiveCheckError("Playback window closed before controls could be exercised.")
         }
-        if hardwareVP9 { return "VideoToolbox hardware VP9" }
         if MacSoftwarePlaybackWindow.current != nil { return "AetherEngine software route" }
-        return engine == nil ? "AVPlayer" : "AetherEngine native route"
+        return "AetherEngine native route"
     }
 
     static func main() async throws {

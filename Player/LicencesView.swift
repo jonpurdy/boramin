@@ -39,6 +39,10 @@ struct LicencesView: View {
     var body: some View {
         LicenceTextView(text: text)
             .navigationTitle("Licences")
+            #if os(iOS)
+            .toolbar(.visible, for: .navigationBar)
+            .navigationBarTitleDisplayMode(.large)
+            #endif
     }
 }
 

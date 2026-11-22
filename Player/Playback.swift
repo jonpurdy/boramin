@@ -310,6 +310,13 @@ final class PreparedMedia: Identifiable {
     static func needsDemuxedPlayback(_ info: MediaInfo, fileExtension: String) -> Bool {
         info.vp9 != 0 || ["mkv", "webm"].contains(fileExtension.lowercased())
     }
+    private static func usesDedicatedVP9Decoder(_ info: MediaInfo) -> Bool {
+        #if os(tvOS)
+        info.vp9 != 0
+        #else
+        false
+        #endif
+    }
     @discardableResult static func validateDecoder(_ info: MediaInfo, configuration: Data) throws -> CMVideoFormatDescription {
         let format = try HardwareVideo.makeFormat(info, configuration: configuration)
         if info.vp9 != 0 {
@@ -383,11 +390,12 @@ final class PreparedMedia: Identifiable {
             let subtitles = await ExternalSubtitles.discover(session: session, path: path, playbackCancellation: cancellation)
             await transport.setExternalSubtitles(subtitles)
             guard !cancellation.cancelled else { throw CancellationError() }
+            #if os(tvOS)
             // Check for VP9 before opening an AetherEngine container. If the legacy
             // probe cannot identify the stream, leave that container to AetherEngine.
-            let usesHardwareVP9: Bool
+            let tvOSVP9Detected: Bool
             if !usesDirectProbe && (ext.lowercased() == "mkv" || alwaysUseAether) {
-                usesHardwareVP9 = try await Task.detached(priority: .userInitiated) {
+                tvOSVP9Detected = try await Task.detached(priority: .userInitiated) {
                     var info = MediaInfo(), error = [CChar](repeating: 0, count: 512)
                     guard let reader = media_open_io(source.makeIO(), &info, &error, error.count) else {
                         if cancellation.cancelled { throw CancellationError() }
@@ -396,9 +404,12 @@ final class PreparedMedia: Identifiable {
                     defer { media_close(reader) }
                     return info.vp9 != 0
                 }.value
-            } else { usesHardwareVP9 = false }
+            } else { tvOSVP9Detected = false }
+            #else
+            let tvOSVP9Detected = false
+            #endif
             guard !cancellation.cancelled else { throw CancellationError() }
-            if !usesHardwareVP9 && !usesDirectProbe {
+            if !tvOSVP9Detected && !usesDirectProbe {
                 let timeline = try await transport.configureAetherPlayback(forceBoraMinUI: alwaysUseAether, positionKey: positionKey)
                 guard !cancellation.cancelled else { throw CancellationError() }
                 guard let info = await transport.aetherMediaInfo else { throw PlayerError("AetherEngine did not provide media information.") }
@@ -412,8 +423,7 @@ final class PreparedMedia: Identifiable {
                     throw PlayerError("Read streaming media: \(String(cString: error))")
                 }
                 defer { media_close(reader) }
-                let aetherContainer = info.vp9 == 0 && (alwaysUseAether || ext.lowercased() == "webm")
-                let demuxed = needsDemuxedPlayback(info, fileExtension: ext) && !aetherContainer
+                let demuxed = usesDedicatedVP9Decoder(info)
                 let format = demuxed ? try validateDecoder(info, configuration: configuration(reader)) : nil
                 let keyframes = demuxed ? indexedKeyframes(reader) : []
                 return (info, keyframes, format)
@@ -427,7 +437,8 @@ final class PreparedMedia: Identifiable {
             }
             try Task.checkCancellation()
             guard !cancellation.cancelled else { throw CancellationError() }
-            if info.vp9 == 0 && (alwaysUseAether || directTracksUnsupported || ext.lowercased() == "webm") {
+            let demuxed = usesDedicatedVP9Decoder(info)
+            if !demuxed && (info.vp9 != 0 || alwaysUseAether || directTracksUnsupported || ext.lowercased() == "webm") {
                 if directTracksUnsupported { playbackLog.notice("Native tracks unsupported; using AetherEngine software playback") }
                 let timeline = try await transport.configureAetherPlayback(
                     forceBoraMinUI: alwaysUseAether || directTracksUnsupported, positionKey: positionKey)
@@ -436,9 +447,10 @@ final class PreparedMedia: Identifiable {
                 return Self(title: title, source: transport.sourceURL, timeline: timeline, usesSampleBufferVideo: false,
                             directory: directory, info: info, streaming: transport, keyframes: [], positionKey: positionKey)
             }
-            if usesHardwareVP9 && ext.lowercased() == "mkv" { playbackLog.notice("VP9 MKV using original hardware decoder and native AVKit controls") }
-            let demuxed = needsDemuxedPlayback(info, fileExtension: ext)
-            if demuxed { try transport.configureAudio(duration: info.duration) }
+            if demuxed {
+                playbackLog.notice("VP9 using dedicated hardware decoder and native AVKit controls")
+                try transport.configureAudio(duration: info.duration)
+            }
             playbackLog.notice("BORAMIN_STREAM ready; fetched \(source.fetchedBytes) of \(size) bytes before playback")
             return Self(title: title, source: transport.sourceURL, timeline: demuxed ? transport.audioURL : transport.sourceURL,
                 usesSampleBufferVideo: demuxed, directory: directory, info: info, streaming: transport, keyframes: keyframes, positionKey: positionKey, videoFormat: format)
@@ -1417,7 +1429,10 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
                 playbackLog.notice("BORAMIN_NATIVE playback reached end")
                 guard let self, self.active, !self.completedPlayback else { return }
                 self.completedPlayback = true
-                if let key = self.media.positionKey { PlaybackPositions.shared.clear(key) }
+                if let key = self.media.positionKey {
+                    PlaybackPositions.shared.complete(key, duration: self.media.info.duration,
+                                                      subtitle: self.media.subtitleSelection, audio: self.media.audioSelection)
+                }
                 // Dismiss the existing full-screen presentation, preserving browser navigation.
                 self.onDismiss?()
             }
