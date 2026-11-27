@@ -132,12 +132,24 @@ struct PlaybackProgress {
     func complete(_ key: String, duration: Double, subtitle: SavedSubtitleSelection?, audio: SavedTrackSelection?) {
         guard !CommandLine.arguments.contains("--no-playback-history") else { return }
         let file = allFiles()[key] ?? completions()[key].flatMap(PlaybackFile.init(fields:))
+        complete(key, file: file, duration: duration, subtitle: subtitle, audio: audio)
+    }
+
+    func markWatched(_ file: PlaybackFile, duration: Double? = nil) {
+        let key = file.key
+        let progress = progress(for: key)
+        guard completions()[key] == nil || progress != nil else { return }
+        complete(key, file: file, duration: duration ?? progress?.duration, subtitle: nil, audio: nil)
+    }
+
+    private func complete(_ key: String, file: PlaybackFile?, duration: Double?,
+                          subtitle: SavedSubtitleSelection?, audio: SavedTrackSelection?) {
         let savedSubtitle = subtitle ?? subtitleSelection(for: key)
         let savedAudio = audio ?? audioSelection(for: key)
         clear(key)
         guard let file else { return }
         var fields = file.fields
-        if duration.isFinite, duration > 0 { fields["duration"] = String(duration) }
+        if let duration, duration.isFinite, duration > 0 { fields["duration"] = String(duration) }
         fields["subtitle"] = savedSubtitle?.encoded
         fields["audio"] = savedAudio?.encoded
         applyCompletion(fields, for: key, updated: Date().timeIntervalSince1970)

@@ -16,10 +16,53 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
     var connectionID: String?
     @Published private(set) var connectionNeedsSetup = false
     @Published private(set) var connectionError: String?
+    #if os(tvOS)
+    @MainActor final class FolderListing: Hashable {
+        var share: String
+        var path: String
+        var entries: [BrowserEntry]
+        var shares: [String] = []
+
+        init(share: String = "", path: String = "", entries: [BrowserEntry] = []) {
+            self.share = share
+            self.path = path
+            self.entries = entries
+        }
+
+        nonisolated static func == (lhs: FolderListing, rhs: FolderListing) -> Bool { lhs === rhs }
+        nonisolated func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+    }
+
+    @Published private(set) var folderListing = FolderListing()
+    private(set) var shares: [String] {
+        get { folderListing.shares }
+        set { objectWillChange.send(); folderListing.shares = newValue }
+    }
+    var share: String {
+        get { folderListing.share }
+        set { objectWillChange.send(); folderListing.share = newValue }
+    }
+    var path: String {
+        get { folderListing.path }
+        set { objectWillChange.send(); folderListing.path = newValue }
+    }
+    var entries: [BrowserEntry] {
+        get { folderListing.entries }
+        set { objectWillChange.send(); folderListing.entries = newValue }
+    }
+
+    func useFolderListing(_ listing: FolderListing) {
+        guard folderListing !== listing else { return }
+        metadataJobs.values.forEach { $0.cancel() }
+        folderListing = listing
+        refreshProgress()
+    }
+    #else
     @Published private(set) var shares: [String] = []
     @Published var share = ""
     @Published var path = ""
     @Published var entries: [BrowserEntry] = []
+    #endif
     @Published private(set) var busy = false
     @Published private(set) var status = ""
     @Published var error: String?
@@ -37,7 +80,10 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
     var folderTitle: String {
         if !path.isEmpty { return (path as NSString).lastPathComponent }
         if !share.isEmpty { return share }
-        return connectionID.flatMap { connections.connection(id: $0)?.title } ?? URL(string: host)?.host ?? "Files"
+        return connectionTitle
+    }
+    var connectionTitle: String {
+        connectionID.flatMap { connections.connection(id: $0)?.title } ?? URL(string: host)?.host ?? "Files"
     }
     func canDelete(_ file: PlaybackFile) -> Bool { URL(string: file.server)?.scheme == "smb" }
     @Published private var metadataJobs: [UUID: CancellationFlag] = [:]
@@ -177,18 +223,30 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
             }
         } else { openDirectory(path) }
     }
-    func openShare(_ name: String) {
+    func openShare(_ name: String, onOpen: (@MainActor () -> Void)? = nil) {
         perform("Opening \(name)…") { [self] in
             let contents = try await readDirectory("", shareName: name)
             try Task.checkCancellation()
+            #if os(tvOS)
+            if onOpen != nil { folderListing = FolderListing(share: name, entries: contents) }
+            else { share = name; path = ""; entries = contents }
+            #else
             share = name; path = ""; entries = contents
+            #endif
+            onOpen?()
         }
     }
-    func openDirectory(_ target: String) {
+    func openDirectory(_ target: String, onOpen: (@MainActor () -> Void)? = nil) {
         perform("Loading folder…") { [self] in
             let contents = try await readDirectory(target)
             try Task.checkCancellation()
+            #if os(tvOS)
+            if onOpen != nil { folderListing = FolderListing(share: share, path: target, entries: contents) }
+            else { path = target; entries = contents }
+            #else
             path = target; entries = contents
+            #endif
+            onOpen?()
         }
     }
     func favoriteLocation(path: String) -> FavoriteLocation? {
@@ -200,12 +258,17 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
         return FavoriteLocation(server: session.url, share: name, path: "", connectionID: connectionID)
     }
     func openFavorite(_ favorite: FavoriteLocation, onOpen: @escaping @MainActor () -> Void) {
-        perform("Opening favorite…") { [self] in
+        openFolder(favorite, activity: "Opening favorite…", onOpen: onOpen)
+    }
+    func openFolder(_ favorite: FavoriteLocation, activity: String = "Opening folder…",
+                    onOpen: @escaping @MainActor () -> Void) {
+        guard playing == nil else { return }
+        perform(activity) { [self] in
             connections.reload()
             guard let saved = connections.resolve(id: favorite.connectionID, server: favorite.server, share: favorite.share),
                   let url = URL(string: saved.server),
                   let manager = try? RemoteSession.make(server: url.absoluteString, username: saved.username, domain: saved.domain,
-                    password: connections.password(connectionID: saved.id) ?? "") else { throw PlayerError("This favorite’s connection is unavailable. Check Connections in Settings.") }
+                    password: connections.password(connectionID: saved.id) ?? "") else { throw PlayerError("This folder’s connection is unavailable. Check Connections in Settings.") }
             let contents: [BrowserEntry]
             do {
                 contents = try await readDirectory(favorite.path, shareName: favorite.share, manager: manager, connection: saved)
@@ -217,7 +280,12 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
             username = saved.username; domain = saved.domain
             password = connections.password(connectionID: saved.id) ?? ""
             directShare = saved.share; showingConnections = false
-            share = favorite.share; path = favorite.path; entries = contents; connected = true
+            #if os(tvOS)
+            folderListing = FolderListing(share: favorite.share, path: favorite.path, entries: contents)
+            #else
+            share = favorite.share; path = favorite.path; entries = contents
+            #endif
+            connected = true
             onOpen()
             Task { await old?.disconnect() }
         }
@@ -242,7 +310,12 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
         if busy { cancel() }
         metadataJobs.values.forEach { $0.cancel() }
         let old = session
-        session = nil; connected = false; entries = []; shares = []; share = ""; path = ""
+        session = nil; connected = false
+        #if os(tvOS)
+        folderListing = FolderListing()
+        #else
+        entries = []; shares = []; share = ""; path = ""
+        #endif
         password = connections.password(connectionID: connectionID) ?? ""
         Task { await old?.disconnect() }
     }
@@ -296,8 +369,7 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
                 entries[index].codecs = record.codecs
                 entries[index].duration = record.duration
             }
-            if let file = PlaybackFile(server: session.url, share: share, path: entry.path, size: entry.size,
-                                       username: username, domain: domain, connectionID: connectionID) { PlaybackPositions.shared.remember(file) }
+            if let file = playbackFile(for: entry, session: session) { PlaybackPositions.shared.remember(file) }
             presentPlayback(media, resumeAt: resumeAt) { [weak self] seconds in
                 self?.play(entry, resumeAt: seconds)
             }
@@ -470,6 +542,25 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
     private func reportSubtitleDeletionFailures(_ names: [String]) throws {
         guard !names.isEmpty else { return }
         throw PlayerError("The video was deleted, but these associated subtitles could not be deleted: \(names.joined(separator: ", ")).")
+    }
+    func isWatched(_ entry: BrowserEntry, completedKeys: Set<String>) -> Bool {
+        guard !completedKeys.isEmpty, entry.playable, let session else { return false }
+        return completedKeys.contains(PlaybackPositions.key(server: session.url, share: share,
+                                                             path: entry.path, size: entry.size))
+    }
+    private func playbackFile(for entry: BrowserEntry, session: RemoteSession) -> PlaybackFile? {
+        PlaybackFile(server: session.url, share: share, path: entry.path, size: entry.size,
+                     username: username, domain: domain, connectionID: connectionID)
+    }
+    func thumbnailFile(for entry: BrowserEntry) -> PlaybackFile? {
+        guard !entry.directory, entry.playable, let session else { return nil }
+        return playbackFile(for: entry, session: session)
+    }
+    func markWatched(_ entry: BrowserEntry) {
+        guard !busy, playing == nil, !entry.directory, entry.playable, let session,
+              let file = playbackFile(for: entry, session: session) else { return }
+        PlaybackPositions.shared.markWatched(file, duration: entry.duration)
+        refreshProgress()
     }
     func resetPlayback(_ entry: BrowserEntry) {
         guard !busy, playing == nil, entry.playable, let session else { return }

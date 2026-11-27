@@ -14,6 +14,13 @@ import AMSMB2
     }
 
     func runSmokeTestIfRequested() {
+        #if os(tvOS) && BORAMIN_TV_UI_TEST
+        if CommandLine.arguments.contains("--tv-ui-test-playback") {
+            runTVPlaybackUITestFixture()
+            return
+        }
+        #endif
+
         if let index = CommandLine.arguments.firstIndex(of: "--test-connection-id"), CommandLine.arguments.count > index + 1,
            let saved = connections.connection(id: CommandLine.arguments[index + 1]) {
             connectionID = saved.id; host = saved.server; username = saved.username; domain = saved.domain
@@ -87,6 +94,35 @@ import AMSMB2
             playbackDirectory = directory; playing = media
         }
     }
+    #if os(tvOS) && BORAMIN_TV_UI_TEST
+    private func runTVPlaybackUITestFixture() {
+        perform("Preparing playback test…") { [self] in
+            guard let encoded = ProcessInfo.processInfo.environment["BORAMIN_TV_UI_FIXTURE"],
+                  let bytes = Data(base64Encoded: encoded), !bytes.isEmpty else {
+                throw PlayerError("The tvOS UI test fixture is missing.")
+            }
+            let source = CachedRemoteFile(size: Int64(bytes.count), cancellation: cancellation) { range, _, _, completion in
+                completion(.success(bytes.subdata(in: Int(range.lowerBound)..<Int(range.upperBound))))
+                return nil
+            }
+            let transport = try StreamingSession(source: source, fileExtension: "avi")
+            do {
+                try await transport.start()
+                let timeline = try await transport.configureAetherPlayback(forceBoraMinUI: true)
+                try Task.checkCancellation()
+                guard let backend = transport.aetherPlayback, backend.player == nil else {
+                    throw PlayerError("The tvOS UI test requires AetherEngine software playback.")
+                }
+                playing = PreparedMedia(title: "Remote scan fixture", source: transport.sourceURL, timeline: timeline,
+                    usesSampleBufferVideo: false, directory: Self.cache, info: backend.info, streaming: transport, keyframes: [])
+            } catch {
+                transport.stop()
+                throw error
+            }
+        }
+    }
+    #endif
+
     func exercisePlayerLifecycle(_ entry: BrowserEntry) async {
         var frames = Set<UUID>()
         let observer = NotificationCenter.default.addObserver(forName: Notification.Name("BoraMinProbeFrame"), object: nil, queue: .main) { note in

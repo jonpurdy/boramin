@@ -168,6 +168,25 @@ private final class CountingDefaults: UserDefaults, @unchecked Sendable {
         precondition(reopened.recentlyWatched().isEmpty)
         print("PASS: completed videos persist without a position, sort by completion, and move back to Watching on replay")
 
+        let unseen = PlaybackFile(server: httpRoot, share: "", path: "Unseen.mkv", size: 4321,
+                                  username: "viewer", domain: "", connectionID: "http")!
+        store.markWatched(unseen)
+        precondition(reopened.recentlyWatched().map(\.file) == [unseen])
+        precondition(reopened.recentlyWatched().first?.duration == nil)
+        let marked = reopened.completions()[unseen.key]
+        store.markWatched(unseen)
+        precondition(reopened.completions()[unseen.key] == marked)
+        store.clear(unseen.key)
+
+        store.save(20, duration: 100, for: key, subtitle: subtitle, audio: audio)
+        store.markWatched(file)
+        precondition(reopened.progress(for: key) == nil)
+        precondition(reopened.recentlyWatched().first?.duration == 100)
+        precondition(reopened.completions()[key]?["subtitle"] == subtitle.encoded)
+        precondition(reopened.completions()[key]?["audio"] == audio.encoded)
+        store.clear(key)
+        print("PASS: manually watched videos need no previous playback and preserve saved track choices")
+
         for index in 0..<505 { store.save(Double(index + 1), duration: 1000, for: "file\(index)") }
         precondition((defaults.dictionary(forKey: "playbackPositions.v1")?.count ?? 0) == 500)
         precondition(store.progress(for: "file504") != nil)

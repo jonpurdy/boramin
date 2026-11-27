@@ -1,14 +1,37 @@
 import SwiftUI
+import ImageIO
 
 struct PlaybackMediaIcon: View {
     let symbol: String
     var progress: PlaybackProgress? = nil
+    var watched = false
+    @Environment(\.isFocused) private var isFocused
+    #if os(tvOS)
+    @ScaledMetric(relativeTo: .body) private var badgeSize: CGFloat = 18
+    #else
+    @ScaledMetric(relativeTo: .body) private var badgeSize: CGFloat = 9
+    #endif
     @ScaledMetric(relativeTo: .body) private var columnWidth: CGFloat = 24
 
     var body: some View {
         Group {
             if let progress { PlaybackProgressPie(progress: progress) }
-            else { Image(systemName: symbol) }
+            else if watched {
+                Image(systemName: symbol)
+                    .overlay(alignment: .bottomTrailing) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: badgeSize))
+                            .symbolRenderingMode(.palette)
+                            #if os(tvOS)
+                            .foregroundStyle(isFocused ? Color.white : Color.black,
+                                             isFocused ? Color.black : Color.white)
+                            #else
+                            .foregroundStyle(.background, .primary)
+                            #endif
+                            .offset(x: badgeSize / 3, y: badgeSize / 4)
+                    }
+                    .accessibilityLabel("Watched")
+            } else { Image(systemName: symbol) }
         }
         #if os(tvOS)
         .frame(width: 48)
@@ -18,9 +41,107 @@ struct PlaybackMediaIcon: View {
     }
 }
 
+struct VideoThumbnail: View {
+    #if os(tvOS)
+    static let width: CGFloat = 160
+    private let cornerRadius: CGFloat = 8
+    private let badgeSize: CGFloat = 28
+    #elseif os(macOS)
+    static let width: CGFloat = 64
+    private let cornerRadius: CGFloat = 4
+    private let badgeSize: CGFloat = 14
+    #else
+    static let width: CGFloat = 80
+    private let cornerRadius: CGFloat = 6
+    private let badgeSize: CGFloat = 18
+    #endif
+    let file: PlaybackFile
+    let modified: Double?
+    let duration: Double?
+    let progress: PlaybackProgress?
+    let watched: Bool
+    let canLoad: Bool
+
+    @State private var cacheGeneration = ThumbnailCache.shared.generation
+    @State private var visible = false
+    @State private var rendered: (Request, CGImage)?
+
+    private struct Request: Equatable {
+        let file: PlaybackFile
+        let modified: Double?
+        let generation: Int
+    }
+
+    var body: some View {
+        let request = Request(file: file, modified: modified, generation: cacheGeneration)
+        ZStack {
+            RoundedRectangle(cornerRadius: cornerRadius).fill(.secondary.opacity(0.15))
+            if let rendered, rendered.0 == request {
+                Image(decorative: rendered.1, scale: 1)
+                    .resizable()
+                    .scaledToFit()
+                    .accessibilityHidden(true)
+                    .overlay(alignment: .bottomTrailing) { statusBadge }
+            } else {
+                Image(systemName: "film")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityHidden(true)
+                    .overlay(alignment: .bottomTrailing) { statusBadge }
+            }
+        }
+        .frame(width: Self.width, height: Self.width * 9 / 16)
+        .clipShape(.rect(cornerRadius: cornerRadius))
+        .onReceive(ThumbnailCache.shared.$generation) { cacheGeneration = $0 }
+        #if os(macOS)
+        .onAppear { visible = true }
+        .onDisappear {
+            visible = false
+            rendered = nil
+        }
+        #else
+        .onScrollVisibilityChange(threshold: 0.3) { isVisible in
+            visible = isVisible
+            if !isVisible { rendered = nil }
+        }
+        #endif
+        .task(id: visible && canLoad ? request : nil) {
+            guard visible, canLoad, rendered?.0 != request else { return }
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            guard let data = await MetadataProbeService.thumbnail(for: file, modified: modified, duration: duration),
+                  !Task.isCancelled else { return }
+            let image = await Task.detached(priority: .utility) {
+                guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil as CGImage? }
+                return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+            }.value
+            if let image, !Task.isCancelled { rendered = (request, image) }
+        }
+    }
+
+    @ViewBuilder private var statusBadge: some View {
+        if progress != nil || watched {
+            Group {
+                if let progress {
+                    PlaybackProgressPie(progress: progress, color: .white, size: badgeSize)
+                } else {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: badgeSize * 0.65, weight: .bold))
+                        .frame(width: badgeSize, height: badgeSize)
+                        .foregroundStyle(.white)
+                        .accessibilityLabel("Watched")
+                }
+            }
+            .padding(badgeSize / 7)
+            .background(.black.opacity(0.85), in: Circle())
+            .padding(badgeSize / 5)
+        }
+    }
+}
+
 /// Saved playback position, starting at twelve o'clock and filling clockwise.
 struct PlaybackProgressPie: View {
     let progress: PlaybackProgress
+    var color: Color? = nil
+    var size: CGFloat? = nil
     @Environment(\.isFocused) private var isFocused
     @ScaledMetric(relativeTo: .body) private var diameter: CGFloat = 18
 
@@ -30,10 +151,11 @@ struct PlaybackProgressPie: View {
     }
 
     private var indicatorColor: Color {
+        if let color { return color }
         #if os(tvOS)
-        isFocused ? .black : .white
+        return isFocused ? .black : .white
         #else
-        .primary
+        return .primary
         #endif
     }
 
@@ -43,9 +165,9 @@ struct PlaybackProgressPie: View {
             PlaybackPieSector(fraction: fraction).fill(indicatorColor).padding(2)
         }
         #if os(tvOS)
-        .frame(width: 28, height: 28)
+        .frame(width: size ?? 28, height: size ?? 28)
         #else
-        .frame(width: diameter, height: diameter)
+        .frame(width: size ?? diameter, height: size ?? diameter)
         #endif
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Playback position")
@@ -72,6 +194,7 @@ private struct PlaybackPieSector: Shape {
 struct ConnectionsList: View {
     @ObservedObject private var store = ConnectionPreferences.shared
     var onOpen: ((SavedConnection) -> Void)? = nil
+    var onSearch: ((SavedConnection) -> Void)? = nil
     @State private var editor: ConnectionDraft?
     @State private var connectionToDelete: SavedConnection?
     #if os(macOS)
@@ -115,6 +238,7 @@ struct ConnectionsList: View {
         .contextMenu(forSelectionType: String.self) { ids in
             if let connection = store.connections.first(where: { ids.contains($0.id) }) {
                 if onOpen != nil { Button("Open") { open(connection) } }
+                searchAction(for: connection)
                 Button("Edit Connection…") { editor = ConnectionDraft(connection: connection) }
                 Button("Delete Connection…", role: .destructive) { connectionToDelete = connection }
             }
@@ -129,6 +253,7 @@ struct ConnectionsList: View {
                     .buttonStyle(.plain)
                     #endif
                     .contextMenu {
+                        searchAction(for: connection)
                         Button("Edit Connection…", systemImage: "pencil") { editor = ConnectionDraft(connection: connection) }
                         Button("Delete Connection…", systemImage: "trash", role: .destructive) { connectionToDelete = connection }
                     }
@@ -143,6 +268,11 @@ struct ConnectionsList: View {
             #endif
         }
         #endif
+    }
+    @ViewBuilder private func searchAction(for connection: SavedConnection) -> some View {
+        if let onSearch {
+            Button("Search…", systemImage: "magnifyingglass") { onSearch(connection) }
+        }
     }
     private func row(_ connection: SavedConnection) -> some View {
         connectionRow(symbol: "externaldrive.connected.to.line.below") {
@@ -374,9 +504,13 @@ private struct ConnectionEditor: View {
 #if os(macOS)
 struct ConnectionsPanel: View {
     @Environment(\.dismiss) private var dismiss
+    let onSearch: (SavedConnection) -> Void
     var body: some View {
         NavigationStack {
-            ConnectionsList()
+            ConnectionsList(onSearch: { connection in
+                dismiss()
+                onSearch(connection)
+            })
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }.frame(width: 540, height: 450)
     }

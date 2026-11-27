@@ -39,6 +39,19 @@
 			<key>sourceTree</key>
 			<string>SOURCE_ROOT</string>
 		</dict>
+		<key>05501BE19F6544B32B5B091E</key>
+		<dict>
+			<key>buildActionMask</key>
+			<integer>2147483647</integer>
+			<key>files</key>
+			<array>
+				<string>3D7B45D6B3737D709E8B6F9F</string>
+			</array>
+			<key>isa</key>
+			<string>PBXSourcesBuildPhase</string>
+			<key>runOnlyForDeploymentPostprocessing</key>
+			<integer>0</integer>
+		</dict>
 		<key>0702ADF1DE33160F981B137A</key>
 		<dict>
 			<key>isa</key>
@@ -166,6 +179,7 @@
 				<string>D9B6FA89CFD92B39EF1B237C</string>
 				<string>9E25117C0A73E32DCAC973A4</string>
 				<string>42AAAA30D9205D5B5E0C5061</string>
+				<string>C117573D35B0854BF5EF2BFF</string>
 			</array>
 			<key>isa</key>
 			<string>PBXGroup</string>
@@ -194,6 +208,32 @@
 			<key>sourceTree</key>
 			<string>SOURCE_ROOT</string>
 		</dict>
+		<key>0B81CF0D40C7D417E088FE34</key>
+		<dict>
+			<key>buildConfigurationList</key>
+			<string>8C09C201FC6D1509B9472928</string>
+			<key>buildPhases</key>
+			<array>
+				<string>05501BE19F6544B32B5B091E</string>
+				<string>EE7918B687D74523ACA2BC25</string>
+			</array>
+			<key>buildRules</key>
+			<array/>
+			<key>dependencies</key>
+			<array>
+				<string>8895E6D4FCBF775E7D087D77</string>
+			</array>
+			<key>isa</key>
+			<string>PBXNativeTarget</string>
+			<key>name</key>
+			<string>BoraMin tvOS UI Tests</string>
+			<key>productName</key>
+			<string>BoraMin tvOS UI Tests</string>
+			<key>productReference</key>
+			<string>C117573D35B0854BF5EF2BFF</string>
+			<key>productType</key>
+			<string>com.apple.product-type.bundle.ui-testing</string>
+		</dict>
 		<key>0BD9D3BCFFCA8E1954CF23D1</key>
 		<dict>
 			<key>buildSettings</key>
@@ -211,7 +251,7 @@
 				<key>INFOPLIST_FILE</key>
 				<string>tvOS/TopShelf/Info.plist</string>
 				<key>MARKETING_VERSION</key>
-				<string>0.7.2</string>
+				<string>0.8</string>
 				<key>PRODUCT_BUNDLE_IDENTIFIER</key>
 				<string>$(BORAMIN_APP_BUNDLE_ID).TopShelf</string>
 				<key>PRODUCT_NAME</key>
@@ -250,6 +290,7 @@
 				<string>6291EB9EB423C3FB2D70AF78</string>
 				<string>1B3039B2E15DD2AB7EA6156D</string>
 				<string>63A8B02B52CDAD9CA875D42B</string>
+				<string>6DC4FAD667A85B8567F612FB</string>
 				<string>2F791B163A8E8368318D21D4</string>
 				<string>0A3E27B8CA818264D75C8D81</string>
 			</array>
@@ -345,6 +386,38 @@
 			<key>sourceTree</key>
 			<string>SOURCE_ROOT</string>
 		</dict>
+		<key>16E5F66D9E294BD3EABE7738</key>
+		<dict>
+			<key>buildSettings</key>
+			<dict>
+				<key>ARCHS</key>
+				<string>arm64</string>
+				<key>CODE_SIGN_STYLE</key>
+				<string>Automatic</string>
+				<key>GENERATE_INFOPLIST_FILE</key>
+				<string>YES</string>
+				<key>PRODUCT_BUNDLE_IDENTIFIER</key>
+				<string>$(BORAMIN_APP_BUNDLE_ID).UITests</string>
+				<key>PRODUCT_NAME</key>
+				<string>BoraMin tvOS UI Tests</string>
+				<key>SDKROOT</key>
+				<string>appletvsimulator</string>
+				<key>SKIP_INSTALL</key>
+				<string>YES</string>
+				<key>SUPPORTED_PLATFORMS</key>
+				<string>appletvsimulator</string>
+				<key>TARGETED_DEVICE_FAMILY</key>
+				<string>3</string>
+				<key>TEST_TARGET_NAME</key>
+				<string>BoraMin tvOS</string>
+				<key>TVOS_DEPLOYMENT_TARGET</key>
+				<string>26.2</string>
+			</dict>
+			<key>isa</key>
+			<string>XCBuildConfiguration</string>
+			<key>name</key>
+			<string>Debug</string>
+		</dict>
 		<key>1708880747902AEFEEAD562C</key>
 		<dict>
 			<key>buildActionMask</key>
@@ -396,7 +469,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-tvos-simulator/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.7.2</string>
+				<string>0.8</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-lavformat</string>
@@ -478,7 +551,7 @@
 				<key>MACOSX_DEPLOYMENT_TARGET</key>
 				<string>15.0</string>
 				<key>MARKETING_VERSION</key>
-				<string>0.7.2</string>
+				<string>0.8</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-framework</string>
@@ -659,6 +732,7 @@
 				<string>B47894C21C065134B22158BB</string>
 				<string>145A0FB3906CEC2FB8D34ABB</string>
 				<string>50EC025854B15891C83436C3</string>
+				<string>0B81CF0D40C7D417E088FE34</string>
 			</array>
 		</dict>
 		<key>24C1954389ED470BB10BFDDE</key>
@@ -965,7 +1039,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-tvos-simulator/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.7.2</string>
+				<string>0.8</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-framework</string>
@@ -1035,6 +1109,13 @@
 			<key>isa</key>
 			<string>PBXBuildFile</string>
 		</dict>
+		<key>3D7B45D6B3737D709E8B6F9F</key>
+		<dict>
+			<key>fileRef</key>
+			<string>409FA129ADB95615FC5037AD</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
 		<key>3DE500CAC228261292194509</key>
 		<dict>
 			<key>buildSettings</key>
@@ -1052,7 +1133,7 @@
 				<key>INFOPLIST_FILE</key>
 				<string>tvOS/TopShelf/Info.plist</string>
 				<key>MARKETING_VERSION</key>
-				<string>0.7.2</string>
+				<string>0.8</string>
 				<key>PRODUCT_BUNDLE_IDENTIFIER</key>
 				<string>$(BORAMIN_APP_BUNDLE_ID).TopShelf</string>
 				<key>PRODUCT_NAME</key>
@@ -1117,6 +1198,17 @@
 			<string>D7F05063D0F52BCD6EDCDCAE</string>
 			<key>isa</key>
 			<string>PBXBuildFile</string>
+		</dict>
+		<key>409FA129ADB95615FC5037AD</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Tests/TVPlaybackUITests.swift</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
 		</dict>
 		<key>42AAAA30D9205D5B5E0C5061</key>
 		<dict>
@@ -1192,7 +1284,7 @@
 				<key>MACOSX_DEPLOYMENT_TARGET</key>
 				<string>15.0</string>
 				<key>MARKETING_VERSION</key>
-				<string>0.7.2</string>
+				<string>0.8</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-lavformat</string>
@@ -1271,7 +1363,7 @@
 				<key>MACOSX_DEPLOYMENT_TARGET</key>
 				<string>15.0</string>
 				<key>MARKETING_VERSION</key>
-				<string>0.7.2</string>
+				<string>0.8</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-lavformat</string>
@@ -1435,7 +1527,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-ios/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.7.2</string>
+				<string>0.8</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-lavformat</string>
@@ -1629,6 +1721,20 @@
 			<key>isa</key>
 			<string>PBXBuildFile</string>
 		</dict>
+		<key>6DC4FAD667A85B8567F612FB</key>
+		<dict>
+			<key>children</key>
+			<array>
+				<string>409FA129ADB95615FC5037AD</string>
+				<string>C97888226511059477BEA94D</string>
+			</array>
+			<key>isa</key>
+			<string>PBXGroup</string>
+			<key>name</key>
+			<string>Tests</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
 		<key>6E198BF27921568D95F6D61E</key>
 		<dict>
 			<key>buildActionMask</key>
@@ -1649,6 +1755,7 @@
 				<string>9931584D18C08963252E5CF2</string>
 				<string>824362E031C424861C536F69</string>
 				<string>297E05E9D032B6AB17C38C98</string>
+				<string>EBB5C9E4BCB41ED7D94938BD</string>
 				<string>14E034DA731B7B3CBEEF1D11</string>
 				<string>7E085F123844778376F802C5</string>
 				<string>C2AEB65488D3B3DD2B62875B</string>
@@ -1892,7 +1999,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-tvos-simulator/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.7.2</string>
+				<string>0.8</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-framework</string>
@@ -1915,6 +2022,8 @@
 				<string>appletvos</string>
 				<key>SUPPORTED_PLATFORMS</key>
 				<string>appletvos appletvsimulator</string>
+				<key>SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=appletvsimulator*]</key>
+				<string>$(inherited) BORAMIN_TV_UI_TEST</string>
 				<key>SWIFT_OBJC_BRIDGING_HEADER</key>
 				<string>Player/Player-Bridging-Header.h</string>
 				<key>TARGETED_DEVICE_FAMILY</key>
@@ -1960,6 +2069,20 @@
 			<key>runOnlyForDeploymentPostprocessing</key>
 			<integer>0</integer>
 		</dict>
+		<key>8895E6D4FCBF775E7D087D77</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXTargetDependency</string>
+			<key>target</key>
+			<string>07F0A92ADE228BECBB4BB96B</string>
+		</dict>
+		<key>88AF5F5E4C34577FEE95520C</key>
+		<dict>
+			<key>fileRef</key>
+			<string>C3F3AB5FFE8FC2436B20E075</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
 		<key>8B8648AF605A032912E4D8EE</key>
 		<dict>
 			<key>fileRef</key>
@@ -1980,6 +2103,20 @@
 			<string>73695D4E53F9C33083DAC179</string>
 			<key>isa</key>
 			<string>PBXBuildFile</string>
+		</dict>
+		<key>8C09C201FC6D1509B9472928</key>
+		<dict>
+			<key>buildConfigurations</key>
+			<array>
+				<string>16E5F66D9E294BD3EABE7738</string>
+				<string>DC2EABA62B8B2BCF6751BC17</string>
+			</array>
+			<key>defaultConfigurationIsVisible</key>
+			<integer>0</integer>
+			<key>defaultConfigurationName</key>
+			<string>Debug</string>
+			<key>isa</key>
+			<string>XCConfigurationList</string>
 		</dict>
 		<key>8E039907E74FC3187CE4FCE1</key>
 		<dict>
@@ -2075,7 +2212,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-tvos-simulator/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.7.2</string>
+				<string>0.8</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-lavformat</string>
@@ -2104,6 +2241,8 @@
 				<string>YES</string>
 				<key>SUPPORTED_PLATFORMS</key>
 				<string>appletvos appletvsimulator</string>
+				<key>SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=appletvsimulator*]</key>
+				<string>$(inherited) BORAMIN_TV_UI_TEST</string>
 				<key>TVOS_DEPLOYMENT_TARGET</key>
 				<string>26.2</string>
 			</dict>
@@ -2168,7 +2307,7 @@
 				<key>MACOSX_DEPLOYMENT_TARGET</key>
 				<string>15.0</string>
 				<key>MARKETING_VERSION</key>
-				<string>0.7.2</string>
+				<string>0.8</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-framework</string>
@@ -2210,6 +2349,13 @@
 		<dict>
 			<key>fileRef</key>
 			<string>6357C6E7CF5C3540DE52813C</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
+		<key>9BEBC9453BE1B0E97ED8E540</key>
+		<dict>
+			<key>fileRef</key>
+			<string>C97888226511059477BEA94D</string>
 			<key>isa</key>
 			<string>PBXBuildFile</string>
 		</dict>
@@ -2263,6 +2409,7 @@
 				<string>6357C6E7CF5C3540DE52813C</string>
 				<string>801F71984C7B700CD646634C</string>
 				<string>C4783C326BC6B16251AFB3A1</string>
+				<string>C3F3AB5FFE8FC2436B20E075</string>
 				<string>DBDD87168CAD542C82B91193</string>
 				<string>B0B70DC5067A33F5F11EA7D2</string>
 				<string>30D42042D28090946CDBCB58</string>
@@ -2341,7 +2488,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-ios/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.7.2</string>
+				<string>0.8</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-framework</string>
@@ -2431,7 +2578,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-ios/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.7.2</string>
+				<string>0.8</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-framework</string>
@@ -2521,6 +2668,13 @@
 			<string>PBXBuildFile</string>
 			<key>productRef</key>
 			<string>D73DA778FF676E11CE0D974E</string>
+		</dict>
+		<key>B0A1536B60558E657951614F</key>
+		<dict>
+			<key>fileRef</key>
+			<string>C3F3AB5FFE8FC2436B20E075</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
 		</dict>
 		<key>B0B70DC5067A33F5F11EA7D2</key>
 		<dict>
@@ -2780,6 +2934,17 @@
 			<key>isa</key>
 			<string>PBXBuildFile</string>
 		</dict>
+		<key>C117573D35B0854BF5EF2BFF</key>
+		<dict>
+			<key>explicitFileType</key>
+			<string>wrapper.cfbundle</string>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>path</key>
+			<string>BoraMin tvOS UI Tests.xctest</string>
+			<key>sourceTree</key>
+			<string>BUILT_PRODUCTS_DIR</string>
+		</dict>
 		<key>C149F867928E396D05FA3014</key>
 		<dict>
 			<key>isa</key>
@@ -2818,6 +2983,17 @@
 			<string>95A6DB0840F239841A7BBA31</string>
 			<key>isa</key>
 			<string>PBXBuildFile</string>
+		</dict>
+		<key>C3F3AB5FFE8FC2436B20E075</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Player/LibrarySearch.swift</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
 		</dict>
 		<key>C4783C326BC6B16251AFB3A1</key>
 		<dict>
@@ -2864,6 +3040,17 @@
 			<string>EE5AFFD970838B84E4C4EFB0</string>
 			<key>productName</key>
 			<string>SwiftAssRenderer</string>
+		</dict>
+		<key>C97888226511059477BEA94D</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>video.avi</string>
+			<key>path</key>
+			<string>Tests/Fixtures/RemoteScan.avi</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
 		</dict>
 		<key>CA09F0C60CAD9DA71B3B8D2F</key>
 		<dict>
@@ -3005,6 +3192,7 @@
 				<string>A77A1C3430087C61D280F14B</string>
 				<string>D3ABDBDAE2DFD40531551B13</string>
 				<string>CA57EB59CB6C69D4B806C9D8</string>
+				<string>B0A1536B60558E657951614F</string>
 				<string>25CF1FE6A83890FCEAF8898C</string>
 				<string>F6DC3E2F402EE37A91ACB274</string>
 				<string>CDC799A78BF0F8B1675CA4E8</string>
@@ -3067,7 +3255,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-ios/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.7.2</string>
+				<string>0.8</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-lavformat</string>
@@ -3234,6 +3422,38 @@
 			<key>sourceTree</key>
 			<string>SOURCE_ROOT</string>
 		</dict>
+		<key>DC2EABA62B8B2BCF6751BC17</key>
+		<dict>
+			<key>buildSettings</key>
+			<dict>
+				<key>ARCHS</key>
+				<string>arm64</string>
+				<key>CODE_SIGN_STYLE</key>
+				<string>Automatic</string>
+				<key>GENERATE_INFOPLIST_FILE</key>
+				<string>YES</string>
+				<key>PRODUCT_BUNDLE_IDENTIFIER</key>
+				<string>$(BORAMIN_APP_BUNDLE_ID).UITests</string>
+				<key>PRODUCT_NAME</key>
+				<string>BoraMin tvOS UI Tests</string>
+				<key>SDKROOT</key>
+				<string>appletvsimulator</string>
+				<key>SKIP_INSTALL</key>
+				<string>YES</string>
+				<key>SUPPORTED_PLATFORMS</key>
+				<string>appletvsimulator</string>
+				<key>TARGETED_DEVICE_FAMILY</key>
+				<string>3</string>
+				<key>TEST_TARGET_NAME</key>
+				<string>BoraMin tvOS</string>
+				<key>TVOS_DEPLOYMENT_TARGET</key>
+				<string>26.2</string>
+			</dict>
+			<key>isa</key>
+			<string>XCBuildConfiguration</string>
+			<key>name</key>
+			<string>Release</string>
+		</dict>
 		<key>DE3AFD799BB8B117813F58A1</key>
 		<dict>
 			<key>isa</key>
@@ -3268,6 +3488,7 @@
 				<string>6CC808038E7646C256400893</string>
 				<string>542A9558DDA10A15976E4997</string>
 				<string>C4805227358EFCB208537216</string>
+				<string>88AF5F5E4C34577FEE95520C</string>
 				<string>7158AC664204BD02A08F5542</string>
 				<string>77903C6ADC24DD17BEEA4836</string>
 				<string>3F7C96B1C797DE9FA3E7874A</string>
@@ -3421,6 +3642,13 @@
 			<key>sourceTree</key>
 			<string>SOURCE_ROOT</string>
 		</dict>
+		<key>EBB5C9E4BCB41ED7D94938BD</key>
+		<dict>
+			<key>fileRef</key>
+			<string>C3F3AB5FFE8FC2436B20E075</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
 		<key>EBC888410C78105EF248E1A0</key>
 		<dict>
 			<key>isa</key>
@@ -3506,6 +3734,19 @@
 				<key>version</key>
 				<string>1.3.1</string>
 			</dict>
+		</dict>
+		<key>EE7918B687D74523ACA2BC25</key>
+		<dict>
+			<key>buildActionMask</key>
+			<integer>2147483647</integer>
+			<key>files</key>
+			<array>
+				<string>9BEBC9453BE1B0E97ED8E540</string>
+			</array>
+			<key>isa</key>
+			<string>PBXResourcesBuildPhase</string>
+			<key>runOnlyForDeploymentPostprocessing</key>
+			<integer>0</integer>
 		</dict>
 		<key>EF53A87DBEEC0376B53B62CD</key>
 		<dict>

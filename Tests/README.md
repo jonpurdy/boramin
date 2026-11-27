@@ -136,6 +136,24 @@ Coverage includes Caddy JSON (including encoded filenames and nested folders), B
 
 On Apple Silicon, build the private bridge dependencies with `python3 tools/build_ffmpeg.py --platform tvos-simulator`, then select the running tvOS 26.2+ simulator under the BoraMin tvOS scheme. Device libraries are rebuilt separately with `--platform tvos`. Both use the same pinned FFmpeg source and private framework boundary; the simulator does not substitute Mac or device binaries. iOS Simulator remains unconfigured. Simulator browsing/debugging can help reproduce list-navigation faults, but does not establish physical-device playback or tvOS 27 behavior.
 
+The **BoraMin tvOS** scheme includes a simulator UI test for the AetherEngine remote controls. It launches an offline synthetic AVI through the production software player and uses `XCUIRemote` to check a ten-second skip, hold-to-scan, thumbnail display, speed changes, and exiting scan mode. It uses a bundled test fixture, no server connections, and disables iCloud for the test session. Use a simulator dedicated to testing, as XCTest installs and launches the app there.
+
+```sh
+xcodebuild -project BoraMin.xcodeproj -scheme 'BoraMin tvOS' \
+  -destination 'platform=tvOS Simulator,id=<simulator UUID>' \
+  -clonedSourcePackagesDirPath build/AetherPackages \
+  -parallel-testing-enabled NO test
+```
+
+Use `xcrun simctl list devices available` to find the simulator UUID. The fixture belongs to the UI test bundle. To regenerate it:
+
+```sh
+ffmpeg -v error -f lavfi -i 'testsrc2=size=64x48:rate=2:duration=300' \
+  -c:v mpeg4 -bf 0 -g 20 -q:v 28 -an -y Tests/Fixtures/RemoteScan.avi
+```
+
+Physical Siri Remote timing and hardware decoding still require Apple TV testing.
+
 Embedded thumbnail regression checks: `python3 tools/test_thumbnails.py` (also included in `tools/run_tests.py`). These generate temporary synthetic PNG/MKV/MP4 fixtures and verify exact embedded bytes, cover selection, cancellation/output/read bounds, downsampling with alpha, local persistence, file invalidation, purge recovery, negative caching, eviction, legacy Top Shelf snapshots and local artwork filename validation. They do not access remote media or exercise visible UI rendering.
 
 To repeat artwork extraction against a built private framework, add `--framework-dir build/Thumbnails/Build/Products/Debug/BoraMin.app/Contents/Frameworks` to `tools/test_thumbnails.py`.

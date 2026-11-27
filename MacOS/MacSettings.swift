@@ -6,6 +6,7 @@ struct MacSettingsView: View {
     @AppStorage("displayAllFiles") private var allFiles = false
     @AppStorage("showDebugInfo") private var debug = false
     @State private var showingLicences = false
+    @State private var showingDeveloperSettings = false
     var body: some View {
         Form {
             Section {
@@ -15,13 +16,16 @@ struct MacSettingsView: View {
             }
             Section {
                 Toggle("Display all files", isOn: $allFiles)
-                AVPlayerPreferenceToggle()
             }
             Section {
                 SubtitleSizeSetting()
             }
             Section {
+                ThumbnailSettings()
+            }
+            Section {
                 Toggle("Show Debug Info", isOn: $debug)
+                Button("Developer") { showingDeveloperSettings = true }
             }
             Section {
                 Button("Licences") { showingLicences = true }
@@ -31,6 +35,21 @@ struct MacSettingsView: View {
         }
         .font(.body)
         .formStyle(.grouped)
+        .sheet(isPresented: $showingDeveloperSettings) {
+            NavigationStack {
+                Form {
+                    AVPlayerPreferenceToggle()
+                }
+                .formStyle(.grouped)
+                .navigationTitle("Developer")
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showingDeveloperSettings = false }
+                    }
+                }
+            }
+            .frame(width: 560, height: 200)
+        }
         .sheet(isPresented: $showingLicences) {
             NavigationStack {
                 LicencesView()

@@ -23,6 +23,7 @@ extension Notification.Name {
     private static var foreground = false
     private static var browsingBusy = false
     private static var attempted: Set<String> = []
+    private static var artworkCleared = false
     private static var task: Task<Void, Never>?
     private static var cancellation: CancellationFlag?
     private static var session: RemoteSession?
@@ -31,7 +32,7 @@ extension Notification.Name {
         guard foreground != active else { refresh(force: active); return }
         foreground = active
         logger.info("Artwork foreground state: \(active)")
-        if active { attempted.removeAll() }
+        if active { attempted.removeAll(); artworkCleared = false }
         else { stopReads() }
         refresh(force: active)
     }
@@ -44,6 +45,17 @@ extension Notification.Name {
         cancellation?.cancel()
         task?.cancel()
         session?.abort() // This is always a dedicated artwork connection.
+    }
+    static func clearArtworkCache() {
+        artworkCleared = true
+        stopReads()
+        if let directory = TopShelfSnapshot.url?.deletingLastPathComponent(),
+           let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            for file in files where TopShelfSnapshot.isArtworkFilename(file.lastPathComponent) {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+        refresh(force: true)
     }
     private static func key(_ file: PlaybackFile) -> String? {
         guard let server = URL(string: file.server) else { return nil }
@@ -60,7 +72,7 @@ extension Notification.Name {
         } catch { return nil }
     }
     private static func scheduleReads() {
-        guard foreground, !browsingBusy, task == nil,
+        guard foreground, !browsingBusy, !artworkCleared, task == nil,
               PlaybackPositions.shared.watching().contains(where: { item in
                   item.file.flatMap { key($0) }.map { !attempted.contains($0) } ?? false
               }) else { return }

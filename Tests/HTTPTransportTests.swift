@@ -1,5 +1,6 @@
 import AppKit
 import AVKit
+import ImageIO
 
 @main @MainActor struct HTTPTransportTests {
     static func check(_ value: @autoclosure () -> Bool, _ message: String) throws {
@@ -183,6 +184,17 @@ import AVKit
         try check(Favorites(defaults: defaults).locations.first == favorite, "HTTP favorite persistence failed")
         let history = PlaybackPositions(defaults: defaults)
         let file = PlaybackFile(server: base, share: "", path: video.path, size: video.size, username: "", domain: "", connectionID: saved.id)!
+        let thumbnailCache = ThumbnailCache(directory: FileManager.default.temporaryDirectory.appendingPathComponent(suite))
+        defer { thumbnailCache.clear() }
+        guard let png = await MetadataProbeService.thumbnail(for: file, modified: video.modified, connections: profiles, cache: thumbnailCache),
+              let imageSource = CGImageSourceCreateWithData(png as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(imageSource, 0, nil) else {
+            throw PlayerError("Fallback video thumbnail was not generated.")
+        }
+        try check(image.width == 320 && image.height == 180, "Thumbnail did not preserve the video aspect ratio")
+        let cachedPNG = await MetadataProbeService.thumbnail(for: file, modified: video.modified, connections: profiles, cache: thumbnailCache)
+        try check(cachedPNG == png, "Generated thumbnail was not cached")
+        print("PASS: generated a bounded thumbnail for an HTTP video without artwork")
         history.remember(file); history.save(3, duration: 8, for: file.key, subtitle: SavedSubtitleSelection(kind: .external, filename: "Movie #1% 日本.srt"))
         try check(history.watching().first?.file == file && history.subtitleSelection(for: file.key)?.filename == "Movie #1% 日本.srt", "HTTP Watching/resume/subtitle persistence failed")
         let watchingBrowser = Browser(connections: profiles, metadataCache: MediaMetadataCache(defaults: defaults))

@@ -69,7 +69,7 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
         if !accountID.isEmpty { loadCache() }
         if let data = defaults.data(forKey: "cloudOutbox.v1"),
            let pending = try? JSONDecoder().decode([String: Value].self, from: data) {
-            for (key, stored) in pending {
+            for (key, stored) in pending where stored.kind != "setting" {
                 let value = Self.normalizedConnection(stored) ?? stored
                 if let existing = state.items[key], newer(existing.value, than: value) { continue }
                 state.items[key] = Item(value: value, systemFields: state.items[key]?.systemFields)
@@ -104,6 +104,13 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
             if let file, let data = try? Data(contentsOf: file),
                let cached = try? JSONDecoder().decode(State.self, from: data) {
                 state = cached
+                let retiredSettings = state.items.compactMap { key, item in
+                    item.value.kind == "setting" ? key : nil
+                }
+                for key in retiredSettings {
+                    state.items.removeValue(forKey: key)
+                    state.pending.remove(key)
+                }
                 for key in state.items.keys {
                     if let value = Self.normalizedConnection(state.items[key]!.value) {
                         state.items[key]?.value = value
@@ -171,12 +178,6 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
                   updated >= (resets[key] ?? 0), updated >= (bookmarks[key]?["updated"] ?? 0) else { continue }
             result[id("position", key)] = Snapshot(kind: "position", fields: fields, state: "completed",
                                                    updated: Date(timeIntervalSince1970: updated))
-        }
-        if defaults.persistentDomain(forName:Bundle.main.bundleIdentifier ?? "")?["displayAllFiles"] != nil {
-            result[id("setting","displayAllFiles")] = Snapshot(kind:"setting",fields:["displayAllFiles":defaults.bool(forKey:"displayAllFiles") ? "true":"false"])
-        }
-        if defaults.persistentDomain(forName:Bundle.main.bundleIdentifier ?? "")?["showDebugInfo"] != nil {
-            result[id("setting", "showDebugInfo")] = Snapshot(kind: "setting", fields: ["showDebugInfo": defaults.bool(forKey: "showDebugInfo") ? "true" : "false"])
         }
         return result
     }
@@ -298,7 +299,12 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
         _ = try await container.privateCloudDatabase.save(CKRecordZone(zoneID:zone))
         var config=CKSyncEngine.Configuration(database:container.privateCloudDatabase,stateSerialization:state.engine,delegate:self)
         config.automaticallySync=false
-        engine=CKSyncEngine(config)
+        let syncEngine = CKSyncEngine(config)
+        // A previous app version may have serialized pending saves for these local preferences.
+        syncEngine.state.remove(pendingRecordZoneChanges: ["displayAllFiles", "showDebugInfo"].map {
+            .saveRecord(recordID(id("setting", $0)))
+        })
+        engine = syncEngine
     }
     private func runSync() async {
         syncing=true
@@ -372,6 +378,7 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
         guard record.recordType == "BoraMinUserData", let data=record.encryptedValues["payload"] as? Data else { throw SyncError(message:"An iCloud record could not be decrypted.") }
         let decoded=try JSONDecoder().decode(Value.self,from:data)
         guard decoded.id == record.recordID.recordName else { throw SyncError(message:"Invalid iCloud record identity.") }
+        guard decoded.kind != "setting" else { return }
         guard let remote = Self.normalizedConnection(decoded) else { throw SyncError(message: "A connection’s iCloud identity could not be verified.") }
         if let local=state.items[remote.id], state.pending.contains(remote.id), newer(local.value,than:remote) {
             state.items[remote.id]?.systemFields=metadata(record)
@@ -447,15 +454,6 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
             if resets != previousResets { defaults.set(resets,forKey:"playbackResets.v1") }
             PlaybackPositions(defaults: defaults).applySyncedAudio(value.state == "inProgress" ? f["audio"] : nil, for: key)
             PlaybackPositions(defaults: defaults).applySyncedSubtitle(value.state == "inProgress" ? f["subtitle"] : nil, for: key)
-        case "setting":
-            // Registered UI defaults are not persisted cloud preferences.
-            let storedSettings = defaults.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "") ?? [:]
-            if let value=f["displayAllFiles"], storedSettings["displayAllFiles"] == nil || defaults.bool(forKey:"displayAllFiles") != (value == "true") {
-                defaults.set(value == "true",forKey:"displayAllFiles")
-            }
-            if let value=f["showDebugInfo"], storedSettings["showDebugInfo"] == nil || defaults.bool(forKey:"showDebugInfo") != (value == "true") {
-                defaults.set(value == "true",forKey:"showDebugInfo")
-            }
         default: break
         }
     }

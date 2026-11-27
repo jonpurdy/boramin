@@ -2,7 +2,7 @@
 
 Research date: October 21, 2026; implementation status updated October 22. The tvOS, iOS and macOS apps share `Shared/ICloudSync.swift` and the **Sync via iCloud** setting. See the [current README](../README.md), [iOS/device records](../iOS/README.md) and [Mac verification](../MacOS/README.md).
 
-The remaining document preserves the original design proposal and cross-platform/per-profile caveats. Proposed record names and UUIDs below are conceptual, not the deployed schema: the implementation uses one encrypted `BoraMinUserData` record type in `BoraMinUserData-v1`, opaque hash identities, and `kind` fields for server/connection/favorite/position/video/setting records. The container is already configured, not awaiting selection.
+The remaining document preserves the original design proposal and cross-platform/per-profile caveats. Proposed record names and UUIDs below are conceptual, not the deployed schema: the implementation uses one encrypted `BoraMinUserData` record type in `BoraMinUserData-v1`, opaque hash identities, and `kind` fields for server/connection/favorite/position/video records. Display all files and Show Debug Info are device-local. Current versions ignore legacy setting records. The container is already configured, not awaiting selection.
 
 The apps use one configured CloudKit container across tvOS, iOS/iPadOS, and macOS. Store each user's records in their private database and a custom record zone. Keep local persistence so browsing, playback, and password retrieval work without an internet connection. Use CKSyncEngine to synchronize the local changes and apply remote changes. No BoraMin account or custom server is needed.
 
@@ -41,7 +41,7 @@ Important: app-created Keychain items do not synchronize through iCloud on tvOS.
 | ServerProfile | Stable UUID; display name, host/IP, port, username, domain, optional preferred share, encrypted password; operation/version metadata. |
 | Favorite | Stable server-profile ID, share, relative folder path, optional display name; deletion state and edit metadata. Deduplicate by server/share/path. |
 | PlaybackPosition | File identity, update metadata, and explicit state: inProgress, reset, or completed. In-progress records include a resume position. Completed records include the file metadata needed for Recently Viewed. |
-| Settings | Small preferences such as displayAllFiles. Device navigation/focus and active playback sessions stay local. |
+| Settings | Preferences, navigation, focus, and active playback sessions stay local. |
 
 Use CKRecord.encryptedValues for passwords and other sensitive server/account/path fields from the beginning. Use opaque record IDs; do not put hostnames, passwords or readable paths into IDs. CloudKit cannot index encrypted fields, so fetch zone changes and perform lookups/sorting locally. Private records are available to their owning iCloud account; development and production databases are separate.
 

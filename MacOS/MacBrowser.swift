@@ -21,6 +21,10 @@ struct MacLibraryView: View {
     @State private var recentlyWatchedSelection = Set<String>()
     @State private var watchingFileToDelete: PlaybackFile?
     @State private var search = ""
+    @StateObject private var librarySearch = LibrarySearch()
+    @State private var showingLibrarySearch = false
+    @AppStorage("showVideoThumbnails") private var showVideoThumbnails = false
+    @Environment(\.defaultMinListRowHeight) private var defaultRowHeight
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -35,30 +39,53 @@ struct MacLibraryView: View {
                     .buttonStyle(.borderless).padding(12)
             }
         } detail: {
-            Group {
-                switch section ?? .favorites {
-                case .files:
-                    MacFilesRoot(browser: library.files, favorites: favorites, search: search, showConnection: { library.showConnection = true })
-                case .favorites:
-                    if favoriteOpen {
-                        MacFilesView(browser: library.favoritesBrowser, favorites: favorites, search: search,
-                            rootPath: favoriteRoot, rootBack: { favoriteOpen = false },
-                            showConnection: { library.showConnection = true })
-                    } else { favoriteTable }
-                case .watching: watchingScreen
+            if showingLibrarySearch {
+                LibrarySearchView(search: librarySearch, completedKeys: Set(recentlyWatched.map(\.id)),
+                                  openFile: { library.watchingBrowser.openWatching($0) },
+                                  openFolder: { folder in
+                                      guard !library.files.busy, library.files.playing == nil else { return }
+                                      closeSearch()
+                                      section = .files
+                                      library.files.openFolder(folder) {}
+                                  })
+                .toolbar {
+                    Button("Done", action: closeSearch)
                 }
+            } else {
+                Group {
+                    switch section ?? .favorites {
+                    case .files:
+                        MacFilesRoot(browser: library.files, favorites: favorites, search: search,
+                                     completedKeys: Set(recentlyWatched.map(\.id)), openSearch: openSearch,
+                                     showConnection: { library.showConnection = true })
+                    case .favorites:
+                        if favoriteOpen {
+                            MacFilesView(browser: library.favoritesBrowser, favorites: favorites, search: search,
+                                completedKeys: Set(recentlyWatched.map(\.id)),
+                                rootPath: favoriteRoot, rootBack: { favoriteOpen = false }, openSearch: openSearch,
+                                showConnection: { library.showConnection = true })
+                        } else { favoriteTable }
+                    case .watching: watchingScreen
+                    }
+                }
+                .searchable(text: $search, prompt: "Filter \((section ?? .favorites).rawValue)")
             }
-            .searchable(text: $search, prompt: "Filter \((section ?? .favorites).rawValue)")
 
         }
-        .sheet(isPresented: $library.showConnection) { ConnectionsPanel() }
+        .sheet(isPresented: $library.showConnection) {
+            ConnectionsPanel(onSearch: { openSearch(.connection($0)) })
+        }
         .background {
             PlaybackPresenter(browser: library.files)
             PlaybackPresenter(browser: library.favoritesBrowser)
             PlaybackPresenter(browser: library.watchingBrowser)
         }
         .task { refreshSavedLists() }
-        .onChange(of: section) { _, _ in search = ""; refreshSavedLists() }
+        .onChange(of: section) { _, _ in
+            if showingLibrarySearch { closeSearch() }
+            search = ""
+            refreshSavedLists()
+        }
         .onChange(of: phase) { _, value in
             if value == .active { ICloudSync.shared.schedule(); refreshSavedLists() }
         }
@@ -77,6 +104,7 @@ struct MacLibraryView: View {
         .contextMenu(forSelectionType: String.self) { ids in
             if let item = favorites.locations.first(where: { ids.contains($0.id) }) {
                 Button("Open") { openFavorite(item) }
+                Button("Search…", systemImage: "magnifyingglass") { openSearch(.folder(item)) }
                 Button("Remove Favorite", role: .destructive) { favorites.remove(item) }
             }
         } primaryAction: { ids in
@@ -101,13 +129,20 @@ struct MacLibraryView: View {
     private var recentlyWatchedTable: some View {
         Table(recentlyWatched.filter { search.isEmpty || $0.file.name.localizedCaseInsensitiveContains(search) },
               selection: $recentlyWatchedSelection) {
-            TableColumn("Name") { video in Label(video.file.name, systemImage: "film") }
+            TableColumn("Name") { video in
+                HStack(spacing: 6) {
+                    MacArtworkColumn(browser: library.watchingBrowser, enabled: showVideoThumbnails,
+                                     symbol: "film", file: video.file, duration: video.duration, watched: true)
+                    Text(video.file.name)
+                }
+            }
             TableColumn("Length / Size") { video in
                 WatchingPlaybackDetails(file: video.file, duration: video.duration ?? 0, browser: library.watchingBrowser)
                     .foregroundStyle(.secondary)
             }.width(270)
             TableColumn("Completed") { video in Text(video.completedAt, style: .relative) }.width(130)
         }
+        .environment(\.defaultMinListRowHeight, showVideoThumbnails ? 44 : defaultRowHeight)
         .contextMenu(forSelectionType: String.self) { ids in
             if let video = recentlyWatched.first(where: { ids.contains($0.id) }) {
                 Button("Play") { library.watchingBrowser.openWatching(video.file) }
@@ -126,7 +161,8 @@ struct MacLibraryView: View {
         Table(watching.filter { search.isEmpty || ($0.file?.name ?? "").localizedCaseInsensitiveContains(search) }, selection: $watchingSelection) {
             TableColumn("Name") { item in
                 HStack(alignment: .center, spacing: 6) {
-                    PlaybackMediaIcon(symbol: "film", progress: item.progress)
+                    MacArtworkColumn(browser: library.watchingBrowser, enabled: showVideoThumbnails,
+                                     symbol: "film", file: item.file, duration: item.progress.duration, progress: item.progress)
                     Text(item.file?.name ?? "Unavailable video")
                 }
             }
@@ -135,11 +171,16 @@ struct MacLibraryView: View {
             }.width(270)
             TableColumn("Last Saved") { item in Text(Date(timeIntervalSince1970: item.lastSaved), style: .relative) }.width(130)
         }
+        .environment(\.defaultMinListRowHeight, showVideoThumbnails ? 44 : defaultRowHeight)
         .contextMenu(forSelectionType: String.self) { ids in
             if let item = watching.first(where: { ids.contains($0.id) }) {
                 if let file = item.file { Button("Resume") { library.watchingBrowser.openWatching(file) } }
                 Button("Reset Playback") { PlaybackPositions.shared.clear(item.id); refreshSavedLists() }
                 if let file = item.file {
+                    Button("Mark as Watched", systemImage: "checkmark.circle") {
+                        PlaybackPositions.shared.markWatched(file)
+                        refreshSavedLists()
+                    }
                     if library.files.canDelete(file) {
                         Button("Delete File…", role: .destructive) { watchingFileToDelete = file }
                             .disabled(library.watchingBrowser.busy)
@@ -158,6 +199,14 @@ struct MacLibraryView: View {
             Button("Cancel", role: .cancel) { watchingFileToDelete = nil }
         } message: { file in Text("Permanently delete \(file.name) and its matching external subtitles from the server? Subtitles shared by another video are kept. This cannot be undone.") }
     }
+    private func openSearch(_ scope: LibrarySearchScope) {
+        librarySearch.open(scope)
+        showingLibrarySearch = true
+    }
+    private func closeSearch() {
+        librarySearch.cancel()
+        showingLibrarySearch = false
+    }
     private func openFavorite(_ item: FavoriteLocation) {
         let browser = library.favoritesBrowser
         browser.openFavorite(item) { favoriteRoot = item.path; favoriteOpen = true }
@@ -169,12 +218,14 @@ private struct MacFilesRoot: View {
     @ObservedObject var browser: Browser
     @ObservedObject var favorites: Favorites
     let search: String
+    let completedKeys: Set<String>
+    let openSearch: (LibrarySearchScope) -> Void
     let showConnection: () -> Void
     var body: some View {
         if browser.showingConnections {
-            ConnectionsList(onOpen: { browser.openConnection($0) })
+            ConnectionsList(onOpen: { browser.openConnection($0) }, onSearch: { openSearch(.connection($0)) })
         } else {
-            MacFilesView(browser: browser, favorites: favorites, search: search, rootBack: nil, showConnection: showConnection)
+            MacFilesView(browser: browser, favorites: favorites, search: search, completedKeys: completedKeys, rootBack: nil, openSearch: openSearch, showConnection: showConnection)
         }
     }
 }
@@ -197,14 +248,18 @@ private struct MacFilesView: View {
     @ObservedObject var browser: Browser
     @ObservedObject var favorites: Favorites
     let search: String
+    let completedKeys: Set<String>
     var rootPath: String? = nil
     let rootBack: (() -> Void)?
+    let openSearch: (LibrarySearchScope) -> Void
     let showConnection: () -> Void
     @AppStorage("displayAllFiles") private var allFiles = false
     @State private var selection = Set<String>()
     @State private var speedTestEntry: BrowserEntry?
     @State private var fileToDelete: BrowserEntry?
     @State private var sortOrder = [KeyPathComparator(\MacFileRow.name, comparator: .localizedStandard)]
+    @AppStorage("showVideoThumbnails") private var showVideoThumbnails = false
+    @Environment(\.defaultMinListRowHeight) private var defaultRowHeight
     @Environment(\.scenePhase) private var phase
     private var rows: [MacFileRow] {
         let rows = browser.isShareListing ? browser.shares.map { MacFileRow(id: $0, name: $0, displayName: $0, directory: true, size: 0, entry: nil) } :
@@ -215,19 +270,24 @@ private struct MacFilesView: View {
         Table(rows, selection: $selection, sortOrder: $sortOrder) {
             TableColumn("Name", value: \.name) { row in
                 HStack(alignment: .center, spacing: 6) {
-                    PlaybackMediaIcon(symbol: row.directory ? "folder" : "film",
-                                      progress: row.directory ? nil : row.entry?.progress)
+                    MacArtworkColumn(browser: browser, enabled: showVideoThumbnails,
+                                     symbol: row.directory ? "folder" : "film",
+                                     file: showVideoThumbnails ? row.entry.flatMap { browser.thumbnailFile(for: $0) } : nil,
+                                     modified: row.entry?.modified, duration: row.entry?.duration, progress: row.entry?.progress,
+                                     watched: row.entry.map { browser.isWatched($0, completedKeys: completedKeys) } ?? false)
                     Text(row.name)
                 }.lineLimit(1)
             }.width(min: 250, ideal: 440)
             TableColumn("Kind") { row in Text(row.entry == nil ? "SMB Share" : row.kind).foregroundStyle(.secondary) }.width(100)
             TableColumn("Size") { row in Text(row.directory ? "—" : (row.entry?.playbackDetails ?? ByteCountFormatter.string(fromByteCount: row.size, countStyle: .file))).foregroundStyle(.secondary).task(id: row.entry.map { browser.metadataTaskID($0) } ?? row.id) { if let entry = row.entry { await browser.loadMetadata(entry) } } }.width(270)
         }
+        .environment(\.defaultMinListRowHeight, showVideoThumbnails ? 44 : defaultRowHeight)
         .alternatingRowBackgrounds(browser.connectionError != nil && !browser.busy && !browser.connected ? .disabled : .automatic)
         .contextMenu(forSelectionType: String.self) { ids in
             if let row = rows.first(where: { ids.contains($0.id) }) {
                 Button(row.directory ? "Open" : "Play") { open(row) }.disabled(browser.busy || (!row.directory && row.entry?.playable != true))
                 if row.directory, let favorite = location(row) {
+                    Button("Search…", systemImage: "magnifyingglass") { openSearch(.folder(favorite)) }
                     if favorites.contains(favorite) { Button("Remove Favorite") { favorites.remove(favorite) } }
                     else { Button("Favorite") { favorites.add(favorite) } }
                 }
@@ -237,7 +297,13 @@ private struct MacFilesView: View {
                 if let entry = row.entry, !entry.directory, browser.canDeleteFiles {
                     Button("Delete File…", role: .destructive) { fileToDelete = entry }
                 }
-                if let entry = row.entry, entry.progress != nil { Button("Reset Playback") { browser.resetPlayback(entry) } }
+                if let entry = row.entry, !entry.directory, entry.playable {
+                    let watched = browser.isWatched(entry, completedKeys: completedKeys)
+                    if !watched, entry.size > 0 {
+                        Button("Mark as Watched", systemImage: "checkmark.circle") { browser.markWatched(entry) }
+                    }
+                    if entry.progress != nil || watched { Button("Reset Playback") { browser.resetPlayback(entry) } }
+                }
             }
         } primaryAction: { ids in if let row = rows.first(where: { ids.contains($0.id) }), !browser.busy { open(row) } }
         .sheet(item: $speedTestEntry) { RemoteSpeedTestSheet(browser: browser, entry: $0) }
@@ -283,6 +349,31 @@ private struct MacFilesView: View {
     }
     private func location(_ row: MacFileRow) -> FavoriteLocation? {
         row.entry == nil ? browser.favoriteShare(row.id) : browser.favoriteLocation(path: row.id)
+    }
+}
+
+private struct MacArtworkColumn: View {
+    @ObservedObject var browser: Browser
+    let enabled: Bool
+    let symbol: String
+    let file: PlaybackFile?
+    var modified: Double? = nil
+    var duration: Double? = nil
+    var progress: PlaybackProgress? = nil
+    var watched = false
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        Group {
+            if enabled, let file {
+                VideoThumbnail(file: file, modified: modified, duration: duration,
+                               progress: progress, watched: watched,
+                               canLoad: phase == .active && !browser.busy && browser.playing == nil)
+            } else {
+                PlaybackMediaIcon(symbol: symbol, progress: progress, watched: watched)
+            }
+        }
+        .frame(width: enabled ? VideoThumbnail.width : nil)
     }
 }
 

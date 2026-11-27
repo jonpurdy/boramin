@@ -75,7 +75,7 @@ The shared libass renderer applies the size multiplier with `ass_set_font_scale(
 
 libass enables `ASS_OVERRIDE_BIT_SELECTIVE_FONT_SCALE` by default. It uses tags such as `\pos`, `\move`, and `\p` to identify events that its dialogue-only scaling heuristic skips. This caused some ASS captions to stay at their authored size even at 200%.
 
-**Subtitles: scale all text** is on by default. It clears that flag so the size multiplier also applies to positioned text and vector drawings. Turning it off restores libass’s selective scaling. Fonts, colors, timing, and animation remain script-driven. Larger subtitles can wrap differently, overlap authored elements, or be cropped by script clips or the video edges.
+**Scale All Text** is on by default. It clears that flag so the size multiplier also applies to positioned text and vector drawings. Turning it off restores libass’s selective scaling. Fonts, colors, timing, and animation remain script-driven. Larger subtitles can wrap differently, overlap authored elements, or be cropped by script clips or the video edges.
 
 The [local regression probe](#local-regression-probe) checks that positioned ASS grows at 200% while paused, that toggling the setting at 200% updates the current frame, and that returning to 100% restores the original bounds and pixels. The main test suite checks bitmap output for the live ASS fixture.
 

@@ -2,6 +2,7 @@
 import SwiftUI
 import AetherEngine
 import AVFoundation
+import Combine
 import OSLog
 
 private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, category: "SoftwarePlayback")
@@ -17,6 +18,20 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
     private var started = false
     private var stopped = false
     private var completed = false
+    #if os(tvOS)
+    let directionalHold = PassthroughSubject<MoveCommandDirection, Never>()
+    let directionalTap = PassthroughSubject<MoveCommandDirection, Never>()
+    var acceptsDirectionalPress = false
+    private var directionalTrace: [String] = []
+
+    func traceDirectionalInput(_ event: String) {
+        guard UserDefaults.standard.bool(forKey: "showDebugInfo") else { return }
+        let line = "\(event) · \(engine.state)"
+        directionalTrace.append(line)
+        if directionalTrace.count > 5 { directionalTrace.removeFirst() }
+        softwareLog.notice("tvOS directional input: \(line, privacy: .public)")
+    }
+    #endif
     private var restored = false
     private var lastCheckpoint = 0.0
     private var lastBytes: Int64 = 0
@@ -98,6 +113,9 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
                      String(format: "Video: %d × %d, %.2f fps", media.info.width, media.info.height, media.info.frame_rate),
                      "Decoder: \(engine.activeVideoDecoder ?? decoderLabel)"]
              + media.codecDebugLines(tracks: tracks) + stats.lines(media: media, player: nil, video: nil, engine: engine)).joined(separator: "\n")
+        #if os(tvOS)
+        if !directionalTrace.isEmpty { debugText += "\n" + directionalTrace.joined(separator: "\n") }
+        #endif
     }
     func finish() {
         guard !stopped, !completed else { return }
@@ -135,10 +153,11 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
     @State private var pauseDimmed = false
     @State private var pauseTimerGeneration = 0
     @State private var resumeAfterScrub = false
+    @State private var scanRate: Int?
+    @State private var pendingScanDirection: MoveCommandDirection?
     @State private var lastScrubMove: Date?
     @State private var scrubDirection: MoveCommandDirection?
     @State private var scrubRepeatCount = 0
-    @State private var showFocusPreview = false
     private var shouldDimPause: Bool {
         oledMode && userPaused && !scrubbing && engine.state == .paused && scenePhase == .active
     }
@@ -176,12 +195,7 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         #if os(iOS)
         guard scenePhase == .active else { return nil }
         #endif
-        if scrubbing { return scrubPosition }
-        #if os(tvOS)
-        return playbackFocus == .timeline && showFocusPreview ? timelinePosition : nil
-        #else
-        return nil
-        #endif
+        return scrubbing ? scrubPosition : nil
     }
     private var scrubRequest: ScrubRequest? {
         guard let previewPosition else { return nil }
@@ -230,13 +244,7 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
                     .accessibilityLabel("Show playback controls")
                     .focused($playbackFocus, equals: .surface)
                     .onTapGesture { activity() }
-                    .onMoveCommand { direction in
-                        if direction == .left || direction == .right {
-                            moveTVScrub(direction)
-                        } else {
-                            activity()
-                        }
-                    }
+                    .onMoveCommand(perform: handleTVMove)
             }
             #endif
             if controlsVisible {
@@ -307,23 +315,51 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         #if os(tvOS)
         .onAppear {
             playbackFocus = .timeline
-            showFocusPreview = true
+        }
+        .onChange(of: playbackFocus == .timeline || playbackFocus == .surface, initial: true) { _, accepts in
+            model.acceptsDirectionalPress = accepts && engine.videoRoute == .software
+        }
+        .onReceive(model.directionalTap) { direction in
+            if scanRate != nil { changeTVScanSpeed(direction) }
+        }
+        .onReceive(model.directionalHold) { direction in
+            guard scanRate == nil else { return }
+            if engine.state == .seeking {
+                pendingScanDirection = direction
+                model.traceDirectionalInput("Hold waiting for seek")
+            } else {
+                startTVScan(direction)
+            }
+        }
+        .onChange(of: engine.state) { _, state in
+            guard state != .seeking, let direction = pendingScanDirection else { return }
+            pendingScanDirection = nil
+            if model.acceptsDirectionalPress { startTVScan(direction) }
+        }
+        .task(id: scanRate) { [rate = scanRate] in
+            guard let rate else { return }
+            // tvOS scan labels map to these timeline rates in seconds per second.
+            let speeds: [Double] = [24, 48, 96]
+            let speed = speeds[abs(rate) - 2] * Double(rate.signum())
+            let start = scrubPosition
+            let startedAt = ProcessInfo.processInfo.systemUptime
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                guard !Task.isCancelled else { return }
+                let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
+                scrubPosition = min(model.duration, max(0, start + elapsed * speed))
+                if scrubPosition <= 0 || scrubPosition >= model.duration { return }
+            }
         }
         .onChange(of: controlsVisible) { _, visible in
-            playbackFocus = visible ? .timeline : .surface
-            showFocusPreview = visible && !scrubbing
+            if !visible { playbackFocus = .surface }
+            else if playbackFocus?.isTransportAction != true { playbackFocus = .timeline }
         }
         .onChange(of: playbackFocus) { previous, focus in
             lastInteraction = Date()
-            if previous == .timeline, focus != .timeline { showFocusPreview = false }
             if previous == .timeline, focus != .timeline, scrubbing {
                 finishTVScrub(commit: false)
             }
-        }
-        .task(id: showFocusPreview) {
-            guard showFocusPreview else { return }
-            do { try await Task.sleep(for: .seconds(1)) } catch { return }
-            showFocusPreview = false
         }
         .overlay {
             Color.black.opacity(shouldDimPause && pauseDimmed ? oledDimming.opacity : 0)
@@ -354,6 +390,7 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
             restartPausedOLEDDimming()
         }
         .onExitCommand {
+            pendingScanDirection = nil
             restartPausedOLEDDimming()
             if scrubbing { finishTVScrub(commit: false); return }
             if playbackFocus?.isTransportAction == true {
@@ -366,22 +403,67 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         #endif
     }
     #if os(tvOS)
-    private func moveTVScrub(_ direction: MoveCommandDirection) {
-        guard direction == .left || direction == .right else { return }
+    private func handleTVMove(_ direction: MoveCommandDirection) {
+        switch direction {
+        case .up:
+            pendingScanDirection = nil
+            activity()
+            finishTVScrub(commit: false)
+            playbackFocus = tracks.audio.isEmpty ? .subtitles : .audio
+        case .left, .right:
+            model.traceDirectionalInput("Move \(direction)")
+            moveTVHorizontally(direction)
+        case .down:
+            if !controlsVisible { activity() }
+        @unknown default:
+            break
+        }
+    }
+
+    private func startTVScan(_ direction: MoveCommandDirection) {
+        if scanRate == nil, scrubbing || beginTVScrub() {
+            scanRate = direction == .left ? -2 : 2
+            model.traceDirectionalInput("Scan started")
+        } else {
+            model.traceDirectionalInput("Scan unavailable")
+        }
+    }
+
+    private func moveTVHorizontally(_ direction: MoveCommandDirection) {
         activity()
-        guard model.duration > 0 else { return }
-        if engine.videoRoute == .audio {
-            model.seek(to: model.position + (direction == .left ? -10 : 10))
-            return
+        // A held arrow can emit multiple move commands. Only a separate tap changes scan speed.
+        guard scanRate == nil else { return }
+        if scrubbing {
+            moveTVScrub(direction)
+        } else if engine.state == .playing || engine.state == .paused || engine.state == .seeking {
+            model.seek(to: engine.currentTime + (direction == .left ? -10 : 10))
         }
-        guard scrubbing || engine.state == .playing || engine.state == .paused else { return }
-        if !scrubbing {
-            showFocusPreview = false
-            scrubPosition = timelinePosition
-            resumeAfterScrub = engine.state == .playing
-            if resumeAfterScrub { engine.pause() }
-            scrubbing = true
-        }
+    }
+
+    private func selectTVTimeline() {
+        if scrubbing { finishTVScrub(commit: true) }
+        else { _ = beginTVScrub() }
+    }
+
+    private func beginTVScrub() -> Bool {
+        guard engine.videoRoute == .software, model.duration > 0,
+              engine.state == .playing || engine.state == .paused else { return false }
+        activity()
+        scrubPosition = min(model.duration, max(0, engine.currentTime))
+        resumeAfterScrub = engine.state == .playing
+        if resumeAfterScrub { engine.pause() }
+        scrubbing = true
+        return true
+    }
+
+    private func changeTVScanSpeed(_ direction: MoveCommandDirection) {
+        guard let scanRate else { return }
+        let sign = direction == .left ? -1 : 1
+        let speed = abs(scanRate)
+        self.scanRate = sign * (scanRate.signum() == sign && speed < 4 ? speed + 1 : 2)
+    }
+
+    private func moveTVScrub(_ direction: MoveCommandDirection) {
         let now = Date()
         if direction == scrubDirection, let lastScrubMove, now.timeIntervalSince(lastScrubMove) < 0.45 {
             scrubRepeatCount = min(4, scrubRepeatCount + 1)
@@ -396,10 +478,12 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
 
     private func finishTVScrub(commit: Bool) {
         guard scrubbing else { return }
+        let shouldResume = resumeAfterScrub || scanRate != nil
+        scanRate = nil
         scrubbing = false
         lastScrubMove = nil
         if commit {
-            model.seek(to: scrubPosition, resumeAfterSeek: resumeAfterScrub)
+            model.seek(to: scrubPosition, resumeAfterSeek: shouldResume)
         } else if resumeAfterScrub {
             engine.play()
         }
@@ -478,6 +562,13 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
             HStack {
                 Text(timecode(timelinePosition))
                 #if os(tvOS)
+                if let scanRate {
+                    Label("\(abs(scanRate))×", systemImage: scanRate < 0 ? "backward.fill" : "forward.fill")
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(scanRate < 0 ? "Rewind speed" : "Fast-forward speed")
+                        .accessibilityValue("\(abs(scanRate))×")
+                        .accessibilityIdentifier("playback.scanRate")
+                }
                 ProgressView(value: timelinePosition, total: max(1, model.duration))
                     .progressViewStyle(.linear)
                     .tint(.white.opacity(playbackFocus == .timeline ? 1 : 0.65))
@@ -486,14 +577,15 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
                     .focusable()
                     .focusEffectDisabled()
                     .focused($playbackFocus, equals: .timeline)
-                    .onTapGesture { finishTVScrub(commit: true) }
+                    .onTapGesture { selectTVTimeline() }
                     .accessibilityLabel("Playback position")
+                    .accessibilityIdentifier("playback.timeline")
                     .accessibilityValue(timecode(timelinePosition))
                     .accessibilityHint(engine.videoRoute == .audio
                                        ? "Press left or right to seek ten seconds"
-                                       : "Press left or right to preview. Select to seek.")
-                    .accessibilityAction { finishTVScrub(commit: true) }
-                    .onMoveCommand(perform: moveTVScrub)
+                                       : "Press left or right to seek ten seconds. Hold left or right to scan. Press select for thumbnail scrubbing.")
+                    .accessibilityAction { selectTVTimeline() }
+                    .onMoveCommand(perform: handleTVMove)
                     .overlay(alignment: .top) { scrubPreview }
                 #else
                 Slider(value: Binding(get: { scrubbing ? scrubPosition : min(model.position, model.duration) }, set: { scrubPosition = $0; activity() }), in: 0...max(1, model.duration), onEditingChanged: { editing in
@@ -602,7 +694,14 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
                     .offset(x: center - halfWidth, y: -8)
                 }
                 .allowsHitTesting(false)
+                #if os(tvOS) && BORAMIN_TV_UI_TEST
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Preview")
+                .accessibilityIdentifier("playback.thumbnail")
+                .accessibilityHidden(image == nil)
+                #else
                 .accessibilityHidden(true)
+                #endif
             }
         }
     }
@@ -753,6 +852,25 @@ struct AetherPlainSubtitles: View {
         #endif
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) unsupported") }
+    #if os(tvOS)
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        let recognizer = TVDirectionalPressRecognizer(target: self, action: #selector(didPressDirection(_:)))
+        recognizer.allowedPressTypes = [UIPress.PressType.leftArrow, .rightArrow].map { NSNumber(value: $0.rawValue) }
+        recognizer.delegate = self
+        recognizer.cancelsTouchesInView = false
+        recognizer.trace = { [weak self] event in self?.model.traceDirectionalInput(event) }
+        recognizer.onTap = { [weak self] direction in self?.model.directionalTap.send(direction) }
+        view.addGestureRecognizer(recognizer)
+    }
+
+    @objc private func didPressDirection(_ gesture: TVDirectionalPressRecognizer) {
+        guard model.acceptsDirectionalPress, gesture.state == .began, let direction = gesture.direction else { return }
+        model.traceDirectionalInput("Hold \(direction)")
+        model.directionalHold.send(direction)
+    }
+    #endif
+
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         #if os(iOS)
@@ -776,4 +894,80 @@ struct AetherPlainSubtitles: View {
         #endif
     }
 }
+#if os(tvOS)
+extension AetherSoftwareHostingController: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive press: UIPress) -> Bool {
+        model.traceDirectionalInput("Press \(press.type.rawValue), eligible \(model.acceptsDirectionalPress)")
+        return model.acceptsDirectionalPress
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        false
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
+    }
+}
+
+/// Observe holds while letting SwiftUI handle ordinary move commands.
+@MainActor private final class TVDirectionalPressRecognizer: UIGestureRecognizer {
+    private(set) var direction: MoveCommandDirection?
+    var trace: ((String) -> Void)?
+    var onTap: ((MoveCommandDirection) -> Void)?
+    private var activePress: UIPress.PressType?
+    private var startedAt = 0.0
+    private var holdTask: Task<Void, Never>?
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent) {
+        guard activePress == nil,
+              let press = presses.first(where: { $0.type == .leftArrow || $0.type == .rightArrow }) else { return }
+        activePress = press.type
+        startedAt = ProcessInfo.processInfo.systemUptime
+        trace?("Direction began")
+        direction = press.type == .leftArrow ? .left : .right
+        holdTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            guard !Task.isCancelled, let self, self.state == .possible else { return }
+            self.trace?("Hold threshold reached")
+            self.state = .began
+        }
+    }
+
+    override func pressesChanged(_ presses: Set<UIPress>, with event: UIPressesEvent) {}
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent) {
+        guard presses.contains(where: { $0.type == activePress }) else { return }
+        traceEnd("Direction ended")
+        holdTask?.cancel()
+        if state == .possible, let direction { onTap?(direction) }
+        state = state == .began ? .ended : .failed
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent) {
+        guard presses.contains(where: { $0.type == activePress }) else { return }
+        traceEnd("Direction cancelled")
+        holdTask?.cancel()
+        state = state == .began ? .cancelled : .failed
+    }
+
+    private func traceEnd(_ event: String) {
+        let milliseconds = Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1_000)
+        trace?("\(event) after \(milliseconds) ms")
+    }
+
+    override func reset() {
+        holdTask?.cancel()
+        holdTask = nil
+        activePress = nil
+        direction = nil
+        super.reset()
+    }
+}
+#endif
 #endif

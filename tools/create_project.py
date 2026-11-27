@@ -130,6 +130,8 @@ for platform, spec in platforms.items():
             settings['HEADER_SEARCH_PATHS[sdk=appletvsimulator*]'] = ['$(SRCROOT)/vendor/ffmpeg-tvos-simulator/include']
             settings['LIBRARY_SEARCH_PATHS[sdk=appletvsimulator*]'] = ['$(SRCROOT)/vendor/ffmpeg-tvos-simulator/lib']
             settings['ARCHS[sdk=appletvsimulator*]'] = 'arm64'
+            if config == 'Debug':
+                settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=appletvsimulator*]'] = '$(inherited) BORAMIN_TV_UI_TEST'
 
         settings.update(previous.get((platform, config), {}))
         media_settings = dict(settings)
@@ -172,6 +174,30 @@ phase = obj('topshelf:embed', 'PBXCopyFilesBuildPhase', buildActionMask=21474836
 objects[ident('tvos:target')]['buildPhases'].append(phase)
 objects[ident('tvos:target')]['dependencies'].append(obj('topshelf:dependency', 'PBXTargetDependency', target=ext_target))
 
+# Simulator UI tests drive the real player and carry their own offline fixture.
+ui_name = 'BoraMin tvOS UI Tests'
+ui_product = obj('tvosui:product', 'PBXFileReference', explicitFileType='wrapper.cfbundle', path=ui_name+'.xctest', sourceTree='BUILT_PRODUCTS_DIR')
+products.append(ui_product)
+for phase, filename, kind in (
+    ('sources', 'Tests/TVPlaybackUITests.swift', 'sourcecode.swift'),
+    ('resources', 'Tests/Fixtures/RemoteScan.avi', 'video.avi'),
+):
+    ref = file_ref(root/filename, kind)
+    build = obj('tvosui:build:'+phase, 'PBXBuildFile', fileRef=ref)
+    obj('tvosui:'+phase, 'PBX'+phase.title()+'BuildPhase', buildActionMask=2147483647, files=[build], runOnlyForDeploymentPostprocessing=0)
+ui_dependency = obj('tvosui:dependency', 'PBXTargetDependency', target=ident('tvos:target'))
+ui_target = obj('tvosui:target', 'PBXNativeTarget', buildConfigurationList=ident('tvosui:configs'),
+                buildPhases=[ident('tvosui:sources'), ident('tvosui:resources')], buildRules=[], dependencies=[ui_dependency],
+                name=ui_name, productName=ui_name, productReference=ui_product, productType='com.apple.product-type.bundle.ui-testing')
+targets.append(ui_target)
+for config in ('Debug', 'Release'):
+    settings = dict(SDKROOT='appletvsimulator', SUPPORTED_PLATFORMS='appletvsimulator', ARCHS='arm64', TVOS_DEPLOYMENT_TARGET='26.2',
+                    TARGETED_DEVICE_FAMILY='3', PRODUCT_NAME=ui_name, PRODUCT_BUNDLE_IDENTIFIER=APP_BUNDLE_ID+'.UITests',
+                    GENERATE_INFOPLIST_FILE='YES', CODE_SIGN_STYLE='Automatic', TEST_TARGET_NAME=platforms['tvos']['name'], SKIP_INSTALL='YES')
+    obj('tvosui:'+config, 'XCBuildConfiguration', buildSettings=settings, name=config)
+obj('tvosui:configs', 'XCConfigurationList', buildConfigurations=[ident('tvosui:'+c) for c in ('Debug', 'Release')],
+    defaultConfigurationIsVisible=0, defaultConfigurationName='Debug')
+
 # Logical groups keep shared code visible once while target membership stays explicit.
 groups = []
 for folder in ('Player', 'Shared', 'iOS', 'tvOS', 'MacOS', 'Config', 'Assets', 'Tests'):
@@ -193,9 +219,13 @@ schemes = project/'xcshareddata/xcschemes'
 schemes.mkdir(parents=True, exist_ok=True)
 for platform, spec in platforms.items():
     ref = f'<BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{ident(platform+":target")}" BuildableName="BoraMin.app" BlueprintName="{escape(spec["name"])}" ReferencedContainer="container:BoraMin.xcodeproj"/>'
+    ui_ref = f'<BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{ui_target}" BuildableName="{ui_name}.xctest" BlueprintName="{ui_name}" ReferencedContainer="container:BoraMin.xcodeproj"/>'
+    test_action = (f'<TestAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.IDEFoundation.Launcher.LLDB" shouldUseLaunchSchemeArgsEnv="YES"><Testables><TestableReference skipped="NO" parallelizable="NO">{ui_ref}</TestableReference></Testables></TestAction>'
+                   if platform == 'tvos' else '')
     (schemes/(spec['name']+'.xcscheme')).write_text(f'''<?xml version="1.0" encoding="UTF-8"?>
 <Scheme LastUpgradeVersion="2630" version="1.3">
 <BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES"><BuildActionEntries><BuildActionEntry buildForRunning="YES" buildForTesting="YES" buildForProfiling="YES" buildForArchiving="YES" buildForAnalyzing="YES">{ref}</BuildActionEntry></BuildActionEntries></BuildAction>
+{test_action}
 <LaunchAction buildConfiguration="Release" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.IDEFoundation.Launcher.LLDB" launchStyle="0" useCustomWorkingDirectory="NO" ignoresPersistentStateOnLaunch="NO" debugServiceExtension="internal"><BuildableProductRunnable runnableDebuggingMode="0">{ref}</BuildableProductRunnable></LaunchAction>
 <ProfileAction buildConfiguration="Release"><BuildableProductRunnable runnableDebuggingMode="0">{ref}</BuildableProductRunnable></ProfileAction>
 <AnalyzeAction buildConfiguration="Debug"/><ArchiveAction buildConfiguration="Release" revealArchiveInOrganizer="YES"/>

@@ -83,28 +83,73 @@ struct AVPlayerPreferenceToggle: View {
 struct SubtitleSizeSetting: View {
     @ObservedObject private var appearance = SubtitleAppearance.shared
     var body: some View {
+        #if !os(tvOS)
         SubtitleSizePicker()
+        #endif
         #if os(iOS)
         VStack(alignment: .leading, spacing: 6) {
             scaleAllTextToggle
             scaleAllTextDescription
         }
-        #else
+        #elseif os(macOS)
         scaleAllTextToggle
         scaleAllTextDescription
+        #else
+        scaleAllTextToggle
         #endif
     }
 
     private var scaleAllTextToggle: some View {
-        Toggle("Subtitles: scale all text", isOn: Binding(
+        Toggle("Scale All Text", isOn: Binding(
             get: { appearance.scaling.scaleAllText }, set: { appearance.setScaleAllText($0) }
         ))
         .toggleStyle(.switch)
     }
 
     private var scaleAllTextDescription: some View {
-        Text("Include positioned ASS text and drawings.")
+        Text("Scales not just subtitles but positioned text overlays.")
             .font(.body).foregroundStyle(.secondary)
+    }
+}
+
+struct ThumbnailSettings: View {
+    @AppStorage("showVideoThumbnails") private var showThumbnails = false
+
+    var body: some View {
+        Toggle("Show Thumbnails", isOn: Binding(
+            get: { showThumbnails },
+            set: { enabled in
+                guard enabled != showThumbnails else { return }
+                showThumbnails = enabled
+                if !enabled { ClearThumbnailsCacheButton.clearCache() }
+            }
+        ))
+        #if os(tvOS)
+        .toggleStyle(.switch)
+        #endif
+        if showThumbnails { ClearThumbnailsCacheButton() }
+    }
+}
+
+private struct ClearThumbnailsCacheButton: View {
+    @ObservedObject private var cache = ThumbnailCache.shared
+    private var title: String {
+        let bytes = cache.cachedByteCount
+        if bytes < 1024 { return "Clear Thumbnail Cache (\(bytes) B)" }
+        let isMiB = bytes >= 1024 * 1024
+        let size = Double(bytes) / (isMiB ? 1024 * 1024 : 1024)
+        return "Clear Thumbnail Cache (\(size.formatted(.number.precision(.fractionLength(0...1)))) \(isMiB ? "MiB" : "KiB"))"
+    }
+
+    var body: some View {
+        Button(title, action: Self.clearCache)
+    }
+
+    static func clearCache() {
+        ThumbnailCache.shared.clear()
+        #if os(tvOS)
+        TopShelfPublisher.clearArtworkCache()
+        #endif
     }
 }
 
