@@ -6,6 +6,10 @@ import Combine
 
 private let macPlaybackLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, category: "Playback")
 
+private final class PlaybackStatusDotView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 /// AVKit owns the Mac transport, media menus and full-screen UI.
 /// The existing demuxed-video layer is placed in AVKit's public content overlay.
 final class MacPlayerView: AVPlayerView {
@@ -71,6 +75,7 @@ private final class MacPlaybackHostWindow: NSWindow {
     private var startup: Task<Void, Never>?
     private var timer: Timer?
     private var debugLabel: NSTextField?
+    private var debugStatusDot: NSView?
     private var began = false
     private var restored = false
     private var reportingFailure = false
@@ -207,7 +212,12 @@ private final class MacPlaybackHostWindow: NSWindow {
         observeItem(item)
         observePlayerStatus()
         installPlaybackMenu()
-        if UserDefaults.standard.bool(forKey: "showDebugInfo") { installDebug() }
+        installDebug()
+        notifications.append(NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: UserDefaults.standard, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.installDebug() }
+        })
         #if canImport(AetherEngine)
         if let backend = media.streaming?.aetherPlayback {
             backend.onItemChanged = { [weak self] player, item in
@@ -416,17 +426,46 @@ private final class MacPlaybackHostWindow: NSWindow {
         let enabled = !UserDefaults.standard.bool(forKey: "showDebugInfo")
         UserDefaults.standard.set(enabled, forKey: "showDebugInfo")
         sender.state = enabled ? .on : .off
-        if enabled {
-            installDebug()
-        } else {
-            timer?.invalidate(); timer = nil
-            debugLabel?.removeFromSuperview(); debugLabel = nil
-        }
+        installDebug()
     }
     private func installDebug() {
-        guard debugLabel == nil, let overlay = playerView.contentOverlayView else { return }
-        let label = label(""); debugLabel = label; overlay.addSubview(label)
-        NSLayoutConstraint.activate([label.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -20), label.centerYAnchor.constraint(equalTo: overlay.centerYAnchor), label.widthAnchor.constraint(lessThanOrEqualToConstant: 350)])
+        guard !stopped, let overlay = playerView.contentOverlayView else { return }
+        let defaults = UserDefaults.standard
+        let showDetails = defaults.bool(forKey: "showDebugInfo")
+        let showLight = defaults.bool(forKey: PlaybackStatusLight.preferenceKey)
+        if showDetails, debugLabel == nil {
+            let label = label("")
+            debugLabel = label
+            overlay.addSubview(label)
+            NSLayoutConstraint.activate([label.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -20), label.centerYAnchor.constraint(equalTo: overlay.centerYAnchor), label.widthAnchor.constraint(lessThanOrEqualToConstant: 350)])
+        } else if !showDetails {
+            debugLabel?.removeFromSuperview(); debugLabel = nil
+        }
+        if showLight, debugStatusDot == nil {
+            let dot = PlaybackStatusDotView()
+            dot.translatesAutoresizingMaskIntoConstraints = false
+            dot.wantsLayer = true
+            dot.layer?.cornerRadius = PlaybackStatusLight.diameter / 2
+            dot.layer?.borderWidth = 1
+            dot.layer?.borderColor = NSColor.black.withAlphaComponent(0.65).cgColor
+            dot.setAccessibilityElement(true)
+            dot.setAccessibilityRole(.image)
+            overlay.addSubview(dot)
+            NSLayoutConstraint.activate([
+                dot.topAnchor.constraint(equalTo: overlay.topAnchor, constant: PlaybackStatusLight.topInset),
+                dot.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -PlaybackStatusLight.trailingInset),
+                dot.widthAnchor.constraint(equalToConstant: PlaybackStatusLight.diameter),
+                dot.heightAnchor.constraint(equalTo: dot.widthAnchor)
+            ])
+            debugStatusDot = dot
+        } else if !showLight {
+            debugStatusDot?.removeFromSuperview(); debugStatusDot = nil
+        }
+        guard showDetails || showLight else {
+            timer?.invalidate(); timer = nil
+            return
+        }
+        guard timer == nil else { return }
         lastBytes = media.streaming?.source.fetchedBytes ?? 0
         lastSampleTime = ProcessInfo.processInfo.systemUptime
         updateDebug()
@@ -434,10 +473,15 @@ private final class MacPlaybackHostWindow: NSWindow {
     }
     private func updateDebug() {
         let now = ProcessInfo.processInfo.systemUptime
+        let lines = debugStats.lines(media: media, player: player, video: sampleVideo, includeDetails: debugLabel != nil)
+        if let dot = debugStatusDot {
+            dot.layer?.backgroundColor = NSColor(debugStats.statusLight.color).cgColor
+            dot.setAccessibilityLabel(debugStats.statusLight.accessibilityLabel)
+        }
         let metrics = media.streaming?.source.transferMetrics ?? (fetched: 0, cached: 0, capacity: 0)
         let speed = Double(max(0, metrics.fetched - lastBytes)) / max(0.001, now - lastSampleTime) / 1_000_000
         debugLabel?.stringValue = String(format: " Network: %.2f MB/s \n Cache: %.1f / %.0f MiB \n Video: %d × %d, %.2f fps \n Decoder: %@ ", speed, Double(metrics.cached)/1048576, Double(metrics.capacity)/1048576, media.info.width, media.info.height, media.info.frame_rate, decoder)
-        debugLabel?.stringValue += "\n " + (media.codecDebugLines(tracks: tracks) + debugStats.lines(media: media, player: player, video: sampleVideo)).joined(separator: " \n ")
+        debugLabel?.stringValue += "\n " + (media.codecDebugLines(tracks: tracks) + lines).joined(separator: " \n ")
         lastBytes = metrics.fetched; lastSampleTime = now
     }
 }

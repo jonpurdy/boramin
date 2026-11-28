@@ -15,6 +15,7 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
     private let positions: PlaybackPositions
     @Published var position = 0.0
     @Published var debugText = ""
+    @Published private(set) var debugStatusLight: PlaybackStatusLight = .blue
     private var started = false
     private var stopped = false
     private var completed = false
@@ -98,21 +99,24 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         scrubExtractor = nil
         Task { await extractor.shutdown() }
     }
-    func tick(debug: Bool, tracks: PlaybackTracks) {
+    func tick(debug: Bool, showStatusLight: Bool, tracks: PlaybackTracks) {
         guard !stopped else { return }
         let time = engine.currentTime
         if time.isFinite { position = max(0, time) }
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastCheckpoint >= 5 { save(); lastCheckpoint = now }
-        guard debug, now - lastSample >= 1 else { return }
+        guard debug || showStatusLight, now - lastSample >= 1 else { return }
         let metrics = media.streaming?.source.transferMetrics
         let speed = metrics.map { Double(max(0, $0.fetched - lastBytes)) / max(0.001, now - lastSample) / 1_000_000 } ?? 0
         lastBytes = metrics?.fetched ?? 0; lastSample = now
+        let debugLines = stats.lines(media: media, player: nil, video: nil, engine: engine, includeDetails: debug)
+        if showStatusLight, debugStatusLight != stats.statusLight { debugStatusLight = stats.statusLight }
+        guard debug else { return }
         debugText = ([String(format: "Network: %.2f MB/s", speed),
                      metrics.map { String(format: "Cache: %.1f / %.0f MiB", Double($0.cached) / 1048576, Double($0.capacity) / 1048576) } ?? "Cache: unavailable",
                      String(format: "Video: %d × %d, %.2f fps", media.info.width, media.info.height, media.info.frame_rate),
                      "Decoder: \(engine.activeVideoDecoder ?? decoderLabel)"]
-             + media.codecDebugLines(tracks: tracks) + stats.lines(media: media, player: nil, video: nil, engine: engine)).joined(separator: "\n")
+             + media.codecDebugLines(tracks: tracks) + debugLines).joined(separator: "\n")
         #if os(tvOS)
         if !directionalTrace.isEmpty { debugText += "\n" + directionalTrace.joined(separator: "\n") }
         #endif
@@ -145,6 +149,7 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
     @State private var tracksPresented = false
     @ObservedObject private var engine: AetherEngine
     @AppStorage("showDebugInfo") private var showDebug = false
+    @AppStorage(PlaybackStatusLight.preferenceKey) private var showStatusLight = false
     @Environment(\.scenePhase) private var scenePhase
     #if os(tvOS)
     @AppStorage("oledMode") private var oledMode = false
@@ -272,6 +277,18 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
         .ignoresSafeArea()
+        .overlay(alignment: .topTrailing) {
+            if showStatusLight {
+                Circle()
+                    .fill(model.debugStatusLight.color)
+                    .overlay { Circle().strokeBorder(.black.opacity(0.65)) }
+                    .frame(width: PlaybackStatusLight.diameter, height: PlaybackStatusLight.diameter)
+                    .padding(.top, PlaybackStatusLight.topInset)
+                    .padding(.trailing, PlaybackStatusLight.trailingInset)
+                    .allowsHitTesting(false)
+                    .accessibilityLabel(model.debugStatusLight.accessibilityLabel)
+            }
+        }
         #if os(macOS)
         .onContinuousHover { phase in
             if case .active = phase { activity() }
@@ -281,7 +298,7 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
             tracks.bind(player: model.backend.player)
             await model.start()
             while !Task.isCancelled {
-                model.tick(debug: showDebug, tracks: tracks)
+                model.tick(debug: showDebug, showStatusLight: showStatusLight, tracks: tracks)
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             }
         }

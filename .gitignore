@@ -16,3 +16,7 @@ vendor/ffmpeg-tvos-simulator/
 /Config/Identity.local.xcconfig
 
 /Config/PlaybackFixtures.local.json
+
+/_build_and_deploy.local.sh
+
+/_tests.local.md

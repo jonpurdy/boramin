@@ -5,6 +5,7 @@ struct MacSettingsView: View {
     @ObservedObject private var cloud = ICloudSync.shared
     @AppStorage("displayAllFiles") private var allFiles = false
     @AppStorage("showDebugInfo") private var debug = false
+    @AppStorage(PlaybackStatusLight.preferenceKey) private var showDebugStatusLight = false
     @State private var showingLicences = false
     @State private var showingDeveloperSettings = false
     var body: some View {
@@ -25,6 +26,7 @@ struct MacSettingsView: View {
             }
             Section {
                 Toggle("Show Debug Info", isOn: $debug)
+                Toggle("Debug Status Light", isOn: $showDebugStatusLight)
                 Button("Developer") { showingDeveloperSettings = true }
             }
             Section {

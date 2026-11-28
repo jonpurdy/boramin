@@ -71,11 +71,30 @@ struct BrowserScreen: View {
     #if os(tvOS)
     @State private var selectedTab: LibraryTab = .home
     @FocusState private var focusedHome: LibraryTab?
+    @FocusState private var focusedNavigationStyle: NavigationStyle?
+    @State private var homeReturnTab: LibraryTab = .favorites
     @FocusState private var focusedFolderRow: String?
     @State private var connectionsNavigation: [Destination] = []
+    private enum NavigationStyle: String, CaseIterable, Identifiable {
+        case tabBar = "Tab Bar"
+        case sidebar = "Sidebar"
+        case noBar = "No Bar"
+
+        var id: Self { self }
+    }
+
+    private enum HomeScreenStyle: String, CaseIterable, Identifiable {
+        case old = "Old"
+        case new = "New"
+
+        var id: Self { self }
+    }
+
     private enum FolderScrollAnchor { case heading }
     private enum HeaderPosition: String { case left, center }
-    private enum SettingsDestination: Hashable { case developer, listSort, oledDimming, subtitleSize, headerPosition, licences }
+    private enum SettingsDestination: Hashable {
+        case developer, navigationStyle, homeScreen, listSort, oledDimming, subtitleSize, headerPosition, testPatterns, licences
+    }
     private enum SettingsHelp: Hashable {
         case iCloud, oledMode, filenameExpansion, scaleAllText
 
@@ -92,9 +111,6 @@ struct BrowserScreen: View {
             }
         }
     }
-    @FocusState private var focusedSettingsHelp: SettingsHelp?
-    @State private var settingsHelpRowCenters: [SettingsHelp: CGFloat] = [:]
-    @State private var settingsScrollTopInset: CGFloat = 0
     @ObservedObject private var subtitleAppearance = SubtitleAppearance.shared
     @State private var settingsPath: [SettingsDestination] = []
     #else
@@ -105,11 +121,16 @@ struct BrowserScreen: View {
     @AppStorage("displayAllFiles") private var displayAllFiles = false
     @AppStorage("showVideoThumbnails") private var showVideoThumbnails = false
     @AppStorage("showDebugInfo") private var showDebugInfo = false
+    @AppStorage(PlaybackStatusLight.preferenceKey) private var showDebugStatusLight = false
     #if os(tvOS)
     @AppStorage(FolderSortOrder.key) private var folderSortOrder = FolderSortOrder.filenameAscending
     @AppStorage("expandFilenameImmediately") private var expandFilenameImmediately = false
     @AppStorage("oledMode") private var oledMode = false
-    @AppStorage("useSidebarInsteadOfTabBar") private var useSidebar = false
+    @AppStorage("useSidebarInsteadOfTabBar") private var legacyUseSidebar = true
+    @AppStorage("tvNavigationStyle") private var savedNavigationStyle: NavigationStyle?
+    @AppStorage("tvHomeScreenStyle") private var savedHomeScreenStyle = HomeScreenStyle.old
+    @AppStorage(MetadataProbeService.throttleBackgroundTasksKey)
+    private var throttleBackgroundTasks = MetadataProbeService.throttleBackgroundTasksDefault
     @AppStorage("folderHeaderPosition") private var headerPosition = HeaderPosition.left
     @AppStorage(OLEDDimming.key) private var oledDimming = OLEDDimming.defaultValue
     #endif
@@ -188,11 +209,22 @@ struct BrowserScreen: View {
     var body: some View {
         libraryNavigation
         #if os(tvOS)
-        .onChange(of: selectedTab) { previousTab, _ in
+        .onAppear {
+            MetadataProbeService.noteThumbnailNavigation()
+            if savedNavigationStyle == nil { savedNavigationStyle = navigationStyle }
+        }
+        .onChange(of: selectedTab) { previousTab, tab in
+            MetadataProbeService.noteThumbnailNavigation()
+            if tab == .home, previousTab != .home { homeReturnTab = previousTab }
             resetToRoot(previousTab)
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIFocusSystem.didUpdateNotification)) { _ in
+            MetadataProbeService.noteThumbnailNavigation()
+        }
         .onChange(of: scenePhase) { _, phase in
-            guard phase == .active, !showingLibrarySearch else { return }
+            guard phase == .active else { return }
+            MetadataProbeService.noteThumbnailNavigation()
+            guard !showingLibrarySearch else { return }
             let destination = selectedTab == .favorites ? favoriteNavigation.last : connectionsNavigation.last
             guard selectedTab == .favorites || selectedTab == .connections,
                   let listing = destination?.listing else { return }
@@ -280,21 +312,42 @@ struct BrowserScreen: View {
     }
     @ViewBuilder private var libraryNavigation: some View {
         #if os(tvOS)
-        if useSidebar {
-            libraryTabs.tabViewStyle(.sidebarAdaptable)
-                .onExitCommand(perform: tabBackAction)
-        } else if selectedTab == .home {
-            home.defaultFocus($focusedHome, .favorites)
-        } else {
-            libraryTabs
-                .onExitCommand(perform: tabBackAction)
+        Group {
+            if navigationStyle == .sidebar {
+                libraryTabs.tabViewStyle(.sidebarAdaptable)
+            } else if selectedTab == .home, homeScreenStyle == .old {
+                oldHome.defaultFocus($focusedHome, navigationStyle == .noBar ? homeReturnTab : .favorites)
+            } else if navigationStyle == .noBar {
+                barlessLibrary
+            } else {
+                libraryTabs
+            }
         }
+        .onExitCommand(perform: tabBackAction)
         #else
         libraryTabs.environment(\.horizontalSizeClass, .compact)
         #endif
     }
 
     #if os(tvOS)
+    private var navigationStyle: NavigationStyle {
+        savedNavigationStyle ?? (legacyUseSidebar ? .sidebar : .tabBar)
+    }
+
+    private var homeScreenStyle: HomeScreenStyle {
+        navigationStyle == .noBar ? .old : savedHomeScreenStyle
+    }
+
+    @ViewBuilder private var barlessLibrary: some View {
+        switch selectedTab {
+        case .home: home
+        case .favorites: favoritesTab
+        case .watching: watchingTab
+        case .connections: connectionsTab
+        case .settings: settingsTab
+        }
+    }
+
     private var tabBackAction: (() -> Void)? {
         guard selectedTab != .home, !isPlaying else { return nil }
         switch selectedTab {
@@ -311,151 +364,157 @@ struct BrowserScreen: View {
         default:
             break
         }
-        return { selectedTab = .home }
+        return {
+            homeReturnTab = selectedTab
+            selectedTab = .home
+        }
     }
     #endif
 
     private var libraryTabs: some View {
         TabView(selection: $selectedTab) {
             #if os(tvOS)
-            if useSidebar {
+            if navigationStyle == .sidebar || homeScreenStyle == .new {
                 Tab("Home", systemImage: "house", value: .home) { home }
             }
             #endif
-            Tab("Favorites", systemImage: "star", value: .favorites) {
-                NavigationStack(path: favoriteStackPath) {
-                    favoritesList
-                        #if os(iOS)
-                        .navigationTitle("Favorites")
-                        .navigationBarTitleDisplayMode(.large)
-                        #endif
-                        .navigationDestination(for: Destination.self) { destination in
-                            if destination.favorite != nil {
-                                files(browser: favoriteBrowser, destination: destination,
-                                      isActive: selectedTab == .favorites && favoriteNavigation.last == destination)
-                                    #if os(iOS)
-                                    .navigationTitle(title(for: destination, browser: favoriteBrowser))
-                                    .navigationBarTitleDisplayMode(.large)
-                                    .navigationBarBackButtonHidden(favoriteBrowser.connected)
-                                    #endif
-                            } else if destination == .connections {
-                                ConnectionsList(onSearch: { openSearch(.connection($0)) })
-                                    #if os(iOS)
-                                    .toolbar(.visible, for: .navigationBar)
-                                    .navigationBarTitleDisplayMode(.large)
-                                    #endif
-                            }
-                        }
-                }
-                #if os(iOS)
-                .environment(\.horizontalSizeClass, horizontalSizeClass)
-                #endif
-            }
-            Tab("Watching", systemImage: "play.rectangle", value: .watching) {
-                #if os(tvOS)
-                NavigationStack(path: $watchingPath) {
-                    watchingList
-                        .toolbar(.hidden, for: .navigationBar)
-                        .navigationDestination(for: WatchingSection.self) { _ in
-                            recentlyWatchedList
-                                .toolbar(.hidden, for: .navigationBar)
-                        }
-                }
-                #else
-                NavigationStack {
-                    watchingScreen
-                        .toolbar(.hidden, for: .navigationBar)
-                }
-                .environment(\.horizontalSizeClass, horizontalSizeClass)
-                #endif
-            }
-            Tab("Connections", systemImage: "network", value: .connections) {
-                #if os(tvOS)
-                NavigationStack(path: folderStackPath(for: .connections)) {
-                    ConnectionsList(onOpen: { connection in
-                        guard !filesBrowser.busy, filesBrowser.playing == nil else { return }
-                        filesBrowser.openConnection(connection)
-                        connectionsNavigation.append(.folder(filesBrowser.folderListing, favorite: nil))
-                    }, onSearch: { openSearch(.connection($0)) })
-                        .toolbar(.hidden, for: .navigationBar)
-                        .navigationDestination(for: Destination.self) { destination in
-                            files(browser: filesBrowser, destination: destination,
-                                  isActive: selectedTab == .connections && connectionsNavigation.last == destination)
-                        }
-                }
-                #else
-                NavigationStack {
-                    files(browser: filesBrowser, destination: .files, isActive: selectedTab == .connections)
-                        .navigationTitle(filesBrowser.showingConnections ? "Connections" : title(for: .files, browser: filesBrowser))
-                        .navigationBarTitleDisplayMode(.large)
-                }
-                .environment(\.horizontalSizeClass, horizontalSizeClass)
-                #endif
-            }
-            Tab("Settings", systemImage: "gearshape", value: .settings) {
-                #if os(tvOS)
-                GeometryReader { geometry in
-                    let paneWidth = geometry.size.width / 2
-                    let helpTopInset = max(geometry.safeAreaInsets.top, settingsScrollTopInset)
-                    NavigationStack(path: $settingsPath) {
-                        settings
-                            .frame(width: paneWidth)
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                            .navigationDestination(for: SettingsDestination.self) { destination in
-                                Group {
-                                    switch destination {
-                                    case .developer: developerSettings
-                                    case .listSort: listSortSettings
-                                    case .oledDimming: oledDimmingSettings
-                                    case .subtitleSize:
-                                        settingsChoices(SubtitleAppearance.sizeSettingTitle) {
-                                            SubtitleSizePicker(showsManualCheckmark: false)
-                                        }
-                                    case .headerPosition: headerPositionSettings
-                                    case .licences: LicencesView()
-                                    }
-                                }
-                                .frame(width: destination == .licences ? geometry.size.width : paneWidth)
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                            }
-                    }
-                    .overlay(alignment: .topLeading) {
-                        if selectedTab == .settings, settingsPath.isEmpty,
-                           let help = focusedSettingsHelp, let rowCenter = settingsHelpRowCenters[help] {
-                            SettingsHelpLayout(rowCenter: rowCenter - geometry.frame(in: .global).minY - helpTopInset) {
-                                Text(help.description)
-                                    .font(.body)
-                                    .foregroundStyle(.secondary)
-                                    .multilineTextAlignment(.center)
-                            }
-                            .padding(.horizontal, 80)
-                            .frame(width: paneWidth, height: max(0, geometry.size.height - helpTopInset))
-                            .mask(alignment: .top) {
-                                VStack(spacing: 0) {
-                                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                                        .frame(height: 44)
-                                    Color.black
-                                }
-                            }
-                            .padding(.top, helpTopInset)
-                            .allowsHitTesting(false)
-                        }
-                    }
-                }
-                #else
-                NavigationStack {
-                    settings
-                        .navigationTitle("Settings")
-                        .navigationBarTitleDisplayMode(.large)
-                }
-                .environment(\.horizontalSizeClass, horizontalSizeClass)
-                #endif
-            }
+            Tab("Favorites", systemImage: "star", value: .favorites) { favoritesTab }
+            Tab("Watching", systemImage: "play.rectangle", value: .watching) { watchingTab }
+            Tab("Connections", systemImage: "network", value: .connections) { connectionsTab }
+            Tab("Settings", systemImage: "gearshape", value: .settings) { settingsTab }
         }
     }
 
+    private var favoritesTab: some View {
+        NavigationStack(path: favoriteStackPath) {
+            favoritesList
+                #if os(tvOS)
+                .modifier(TVBarlessHeader(enabled: navigationStyle == .noBar) { tvOSPageHeading("Favorites") })
+                #endif
+                #if os(iOS)
+                .navigationTitle("Favorites")
+                .navigationBarTitleDisplayMode(.large)
+                #endif
+                .navigationDestination(for: Destination.self) { destination in
+                    if destination.favorite != nil {
+                        files(browser: favoriteBrowser, destination: destination,
+                              isActive: selectedTab == .favorites && favoriteNavigation.last == destination)
+                            #if os(iOS)
+                            .navigationTitle(title(for: destination, browser: favoriteBrowser))
+                            .navigationBarTitleDisplayMode(.large)
+                            .navigationBarBackButtonHidden(favoriteBrowser.connected)
+                            #endif
+                    } else if destination == .connections {
+                        ConnectionsList(onSearch: { openSearch(.connection($0)) })
+                            #if os(iOS)
+                            .toolbar(.visible, for: .navigationBar)
+                            .navigationBarTitleDisplayMode(.large)
+                            #endif
+                    }
+                }
+        }
+        #if os(tvOS)
+        .scrollEdgeEffectHidden(navigationStyle == .tabBar, for: .top)
+        #else
+        .environment(\.horizontalSizeClass, horizontalSizeClass)
+        #endif
+    }
+
+    private var watchingTab: some View {
+        #if os(tvOS)
+        NavigationStack(path: $watchingPath) {
+            watchingList
+                .modifier(TVBarlessHeader(enabled: navigationStyle == .noBar) { tvOSPageHeading("Watching") })
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(for: WatchingSection.self) { _ in
+                    recentlyWatchedList
+                        .toolbar(.hidden, for: .navigationBar)
+                }
+        }
+        .scrollEdgeEffectHidden(navigationStyle == .tabBar, for: .top)
+        #else
+        NavigationStack {
+            watchingScreen
+                .toolbar(.hidden, for: .navigationBar)
+        }
+        .environment(\.horizontalSizeClass, horizontalSizeClass)
+        #endif
+    }
+
+    private var connectionsTab: some View {
+        #if os(tvOS)
+        NavigationStack(path: folderStackPath(for: .connections)) {
+            ConnectionsList(onOpen: { connection in
+                guard !filesBrowser.busy, filesBrowser.playing == nil else { return }
+                filesBrowser.openConnection(connection)
+                connectionsNavigation.append(.folder(filesBrowser.folderListing, favorite: nil))
+            }, onSearch: { openSearch(.connection($0)) })
+                .modifier(TVBarlessHeader(enabled: navigationStyle == .noBar) { tvOSPageHeading("Connections") })
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(for: Destination.self) { destination in
+                    files(browser: filesBrowser, destination: destination,
+                          isActive: selectedTab == .connections && connectionsNavigation.last == destination)
+                }
+        }
+        .scrollEdgeEffectHidden(navigationStyle == .tabBar, for: .top)
+        #else
+        NavigationStack {
+            files(browser: filesBrowser, destination: .files, isActive: selectedTab == .connections)
+                .navigationTitle(filesBrowser.showingConnections ? "Connections" : title(for: .files, browser: filesBrowser))
+                .navigationBarTitleDisplayMode(.large)
+        }
+        .environment(\.horizontalSizeClass, horizontalSizeClass)
+        #endif
+    }
+
+    private var settingsTab: some View {
+        #if os(tvOS)
+        NavigationStack(path: $settingsPath) {
+            settings
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(for: SettingsDestination.self) { destination in
+                    tvSettingsDestination(destination)
+                }
+        }
+        .scrollEdgeEffectHidden(navigationStyle == .tabBar, for: .top)
+        #else
+        NavigationStack {
+            settings
+                .navigationTitle("Settings")
+                .navigationBarTitleDisplayMode(.large)
+        }
+        .environment(\.horizontalSizeClass, horizontalSizeClass)
+        #endif
+    }
+
     #if os(tvOS)
-    private var home: some View {
+    @ViewBuilder private func tvSettingsDestination(_ destination: SettingsDestination) -> some View {
+        switch destination {
+        case .developer: developerSettings
+        case .navigationStyle: navigationStyleSettings
+        case .homeScreen: homeScreenSettings
+        case .listSort: listSortSettings
+        case .oledDimming: oledDimmingSettings
+        case .subtitleSize:
+            settingsChoices(SubtitleAppearance.sizeSettingTitle) {
+                SubtitleSizePicker(showsManualCheckmark: false)
+            }
+        case .headerPosition: headerPositionSettings
+        case .testPatterns: testPatternSettings
+        case .licences: LicencesView()
+        }
+    }
+    #endif
+
+    #if os(tvOS)
+    @ViewBuilder private var home: some View {
+        switch homeScreenStyle {
+        case .old: oldHome
+        case .new: newHome
+        }
+    }
+
+    private var oldHome: some View {
         HStack(spacing: 70 * homeScale) {
             homeLink("Favorites", symbol: "star", destination: .favorites)
             homeLink("Watching", symbol: "play.rectangle", destination: .watching)
@@ -465,6 +524,105 @@ struct BrowserScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.browserBackground)
     }
+
+    private var newHome: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 36) {
+                homeShelf("Favorites", emptyMessage: "No Favorites", items: favorites.locations) { favorite in
+                    Button {
+                        selectedTab = .favorites
+                        openTVFavorite(favorite)
+                    } label: {
+                        homeCard(favorite.name) {
+                            homeCardPlaceholder {
+                                Image(systemName: "folder")
+                            }
+                        }
+                    }
+                }
+                homeShelf("Currently Watching", emptyMessage: "Nothing in Progress", items: watching) { video in
+                    Button {
+                        guard let file = video.file else { return }
+                        watchingPath.removeAll()
+                        selectedTab = .watching
+                        watchingBrowser.openWatching(file)
+                    } label: {
+                        homeCard(video.file?.name ?? "Saved video · \(video.id.prefix(6))") {
+                            if showVideoThumbnails, let file = video.file {
+                                VideoThumbnail(file: file, modified: nil, duration: video.progress.duration,
+                                               progress: video.progress, watched: false,
+                                               canLoad: selectedTab == .home && scenePhase == .active
+                                                   && !isPlaying && !browsingBusy && !showingLibrarySearch,
+                                               displayWidth: homeCardWidth)
+                            } else {
+                                homeCardPlaceholder {
+                                    PlaybackMediaIcon(symbol: "film", progress: video.progress)
+                                }
+                            }
+                        }
+                    }
+                    .disabled(video.file == nil)
+                }
+            }
+            .padding(.vertical, 24)
+        }
+        .background(Color.browserBackground.ignoresSafeArea())
+    }
+
+    private func homeShelf<Item: Identifiable, Card: View>(
+        _ title: String, emptyMessage: String, items: [Item], @ViewBuilder card: @escaping (Item) -> Card
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, 32)
+            if items.isEmpty {
+                Text(emptyMessage)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 32)
+                    .padding(.vertical, 12)
+            } else {
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: 28) {
+                        ForEach(items, content: card)
+                    }
+                    .padding(.horizontal, 32)
+                    .padding(.vertical, 16)
+                }
+                .scrollIndicators(.hidden)
+                .buttonStyle(.card)
+                .focusSection()
+            }
+        }
+    }
+
+    private let homeCardWidth: CGFloat = 300
+
+    private func homeCard<Artwork: View>(_ title: String, @ViewBuilder artwork: () -> Artwork) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            artwork()
+            Text(title)
+                .font(.callout)
+                .lineLimit(2)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 12)
+        }
+        .frame(width: homeCardWidth, alignment: .leading)
+    }
+
+    private func homeCardPlaceholder<Icon: View>(@ViewBuilder icon: () -> Icon) -> some View {
+        icon()
+            .frame(width: homeCardWidth, height: homeCardWidth * 9 / 16)
+            .background(.secondary.opacity(0.15), in: .rect(cornerRadius: 8))
+    }
+
+    private func openTVFavorite(_ favorite: FavoriteLocation) {
+        favoriteBrowser.openFavorite(favorite) {
+            favoriteNavigation.append(.folder(favoriteBrowser.folderListing, favorite: favorite))
+        }
+    }
+
     private let homeScale: CGFloat = 0.65
     private func homeLink(_ name: String, symbol: String, destination: LibraryTab) -> some View {
         Button { selectedTab = destination } label: {
@@ -532,21 +690,10 @@ struct BrowserScreen: View {
                 ScrollViewReader { scroll in
                     List {
                         #if os(tvOS)
-                        VStack(alignment: headerPosition == .center ? .center : .leading, spacing: 4) {
-                            if let breadcrumb = folderBreadcrumb(for: destination, browser: browser) {
-                                Text(breadcrumb)
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            }
-                            Text(title(for: destination, browser: browser))
-                                .font(.title3)
-                                .accessibilityAddTraits(.isHeader)
+                        if navigationStyle != .noBar {
+                            folderHeading(for: destination, browser: browser)
+                                .id(FolderScrollAnchor.heading)
                         }
-                        .lineLimit(useSidebar ? 1 : nil)
-                        .frame(maxWidth: .infinity, alignment: headerPosition == .center ? .center : .leading)
-                        .id(FolderScrollAnchor.heading)
                         Button("‹ Parent") { navigateBack(from: destination, browser: browser) }
                             .browserMediaRowButton()
                             .accessibilityLabel("Parent folder")
@@ -644,9 +791,12 @@ struct BrowserScreen: View {
                     .background(Color.browserBackground)
                     .browserFocusScope(listingFocus)
                     #if os(tvOS)
+                    .modifier(TVBarlessHeader(enabled: navigationStyle == .noBar) {
+                        folderHeading(for: destination, browser: browser)
+                    })
                     .toolbar(.hidden, for: .navigationBar)
                     .onChange(of: focusedFolderRow) { _, row in
-                        guard isActive, !useSidebar, let row else { return }
+                        guard isActive, navigationStyle == .tabBar, let row else { return }
                         let firstRow = isShareListing ? shares.first : entries.first?.id
                         // The heading above the first focusable row must scroll back into view too.
                         if row == firstRow { scroll.scrollTo(FolderScrollAnchor.heading, anchor: .top) }
@@ -709,6 +859,7 @@ struct BrowserScreen: View {
             }
             Section {
                 Toggle("Show Debug Info", isOn: $showDebugInfo)
+                Toggle("Debug Status Light", isOn: $showDebugStatusLight)
                 NavigationLink("Developer") {
                     List {
                         AVPlayerPreferenceToggle()
@@ -726,10 +877,9 @@ struct BrowserScreen: View {
             }
             #else
             Section {
-                settingsHelpRow(.iCloud) {
-                    Toggle("Sync via iCloud",isOn:Binding(get:{cloud.enabled},set:{cloud.setEnabled($0)}))
-                        .toggleStyle(.switch)
-                }
+                settingsHelpToggle("Sync via iCloud", help: .iCloud, isOn: Binding(
+                    get: { cloud.enabled }, set: { cloud.setEnabled($0) }
+                ))
                 if cloud.enabled {
                     Text(cloud.statusAndLastSync).font(.body).foregroundStyle(.secondary)
                     Button("Sync now") { Task { await cloud.synchronize() } }.disabled(cloud.syncing)
@@ -742,19 +892,14 @@ struct BrowserScreen: View {
                     .font(.headline)
                     .foregroundStyle(.gray)
                     .accessibilityAddTraits(.isHeader)
-                settingsHelpRow(.oledMode) {
-                    Toggle("OLED Mode", isOn: $oledMode)
-                        .toggleStyle(.switch)
-                }
+                settingsHelpToggle("OLED Mode", help: .oledMode, isOn: $oledMode)
                 if oledMode {
                     settingsChoiceRow("OLED Dimming",
                                       value: oledDimming.remainingBrightness.formatted(.percent),
                                       destination: .oledDimming)
                 }
-                settingsHelpRow(.filenameExpansion) {
-                    Toggle("Expand filename immediately in list views", isOn: $expandFilenameImmediately)
-                        .toggleStyle(.switch)
-                }
+                settingsHelpToggle("Expand filename immediately in list views", help: .filenameExpansion,
+                                   isOn: $expandFilenameImmediately)
                 settingsChoiceRow("List View Sort", value: folderSortOrder.rawValue, destination: .listSort)
             }
             #endif
@@ -768,9 +913,9 @@ struct BrowserScreen: View {
                 settingsChoiceRow(SubtitleAppearance.sizeSettingTitle,
                                   value: "\(subtitleAppearance.scaling.percent)%",
                                   destination: .subtitleSize)
-                settingsHelpRow(.scaleAllText) {
-                    SubtitleSizeSetting()
-                }
+                settingsHelpToggle("Scale All Text", help: .scaleAllText, isOn: Binding(
+                    get: { subtitleAppearance.scaling.scaleAllText }, set: { subtitleAppearance.setScaleAllText($0) }
+                ))
                 #else
                 SubtitleSizeSetting()
                 #endif
@@ -784,6 +929,8 @@ struct BrowserScreen: View {
             Divider().accessibilityHidden(true)
             Section {
                 Toggle("Show Debug Info", isOn: $showDebugInfo)
+                    .toggleStyle(.switch)
+                Toggle("Debug Status Light", isOn: $showDebugStatusLight)
                     .toggleStyle(.switch)
                 #if os(tvOS)
                 NavigationLink("Developer", value: SettingsDestination.developer)
@@ -804,45 +951,20 @@ struct BrowserScreen: View {
         #else
         .listStyle(.plain)
         #endif
-        #if os(tvOS)
-        .contentMargins(.leading, settingsFocusInset, for: .scrollContent)
-        .onScrollGeometryChange(for: CGFloat.self) { geometry in
-            geometry.contentInsets.top
-        } action: { _, inset in
-            settingsScrollTopInset = inset
-        }
-        #endif
         .background(Color.browserBackground.ignoresSafeArea())
     }
     #if os(tvOS)
     // Focused rows can extend beyond their resting bounds.
     private var settingsFocusInset: CGFloat { 24 }
 
-    private func settingsHelpRow<Content: View>(_ help: SettingsHelp, @ViewBuilder content: () -> Content) -> some View {
-        content()
-            .focused($focusedSettingsHelp, equals: help)
-            .onGeometryChange(for: CGFloat.self) { geometry in
-                geometry.frame(in: .global).midY
-            } action: { center in
-                settingsHelpRowCenters[help] = center
-            }
-    }
-
-    private struct SettingsHelpLayout: Layout {
-        var rowCenter: CGFloat
-
-        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-            proposal.replacingUnspecifiedDimensions()
-        }
-
-        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-            guard let text = subviews.first else { return }
-            let textProposal = ProposedViewSize(width: bounds.width, height: nil)
-            let halfHeight = text.sizeThatFits(textProposal).height / 2
-            let inset = min(halfHeight + 16, bounds.height / 2)
-            let center = min(max(rowCenter, inset), bounds.height - inset)
-            text.place(at: CGPoint(x: bounds.midX, y: bounds.minY + center), anchor: .center, proposal: textProposal)
-        }
+    @ViewBuilder private func settingsHelpToggle(_ title: String, help: SettingsHelp, isOn: Binding<Bool>) -> some View {
+        Toggle(title, isOn: isOn)
+            .toggleStyle(.switch)
+            .accessibilityHint(help.description)
+        Text(help.description)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .accessibilityHidden(true)
     }
 
     private func settingsChoiceRow(_ title: String, value: String, destination: SettingsDestination) -> some View {
@@ -869,6 +991,44 @@ struct BrowserScreen: View {
             .font(.title3)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityAddTraits(.isHeader)
+    }
+
+    private func folderHeading(for destination: Destination, browser: Browser) -> some View {
+        VStack(alignment: headerPosition == .center ? .center : .leading, spacing: 4) {
+            if let breadcrumb = folderBreadcrumb(for: destination, browser: browser) {
+                Text(breadcrumb)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Text(title(for: destination, browser: browser))
+                .font(.title3)
+                .accessibilityAddTraits(.isHeader)
+        }
+        .lineLimit(navigationStyle == .sidebar ? 1 : nil)
+        .frame(maxWidth: .infinity, alignment: headerPosition == .center ? .center : .leading)
+    }
+
+    private var navigationStyleSettings: some View {
+        settingsChoices("Navigation Style") {
+            ForEach(NavigationStyle.allCases) { style in
+                Button {
+                    savedNavigationStyle = style
+                } label: {
+                    HStack {
+                        Text(style.rawValue)
+                        Spacer()
+                        if navigationStyle == style {
+                            Image(systemName: "checkmark").accessibilityHidden(true)
+                        }
+                    }
+                }
+                .accessibilityAddTraits(navigationStyle == style ? .isSelected : [])
+                .focused($focusedNavigationStyle, equals: style)
+            }
+        }
+        .defaultFocus($focusedNavigationStyle, navigationStyle)
     }
 
     private var listSortSettings: some View {
@@ -900,20 +1060,41 @@ struct BrowserScreen: View {
         }
     }
 
+    private var homeScreenSettings: some View {
+        settingsChoices("Home Screen") {
+            Picker("Home Screen", selection: $savedHomeScreenStyle) {
+                ForEach(HomeScreenStyle.allCases) { style in
+                    Text(style.rawValue).tag(style)
+                }
+            }
+        }
+    }
+
     private var developerSettings: some View {
         List {
             tvOSPageHeading("Developer")
             AVPlayerPreferenceToggle()
                 .toggleStyle(.switch)
-            Toggle("Use Sidebar instead of Tab Bar", isOn: $useSidebar)
+            settingsChoiceRow("Navigation Style", value: navigationStyle.rawValue, destination: .navigationStyle)
+            settingsChoiceRow("Home Screen", value: homeScreenStyle.rawValue, destination: .homeScreen)
+                .disabled(navigationStyle == .noBar)
+            Toggle("Throttle Background Tasks", isOn: $throttleBackgroundTasks)
                 .toggleStyle(.switch)
             settingsChoiceRow("Header Position", value: headerPosition.rawValue.capitalized,
                               destination: .headerPosition)
+            NavigationLink("Test Patterns", value: SettingsDestination.testPatterns)
         }
         .listStyle(.plain)
-        .contentMargins(.leading, settingsFocusInset, for: .scrollContent)
         .font(listPrimaryFont ?? .body)
         .background(Color.browserBackground.ignoresSafeArea())
+    }
+
+    private var testPatternSettings: some View {
+        TestPatternList()
+            .listStyle(.plain)
+            .contentMargins(.leading, settingsFocusInset, for: .scrollContent)
+            .font(listPrimaryFont ?? .body)
+            .background(Color.browserBackground.ignoresSafeArea())
     }
     #endif
     private var favoritesList: some View {
@@ -924,13 +1105,13 @@ struct BrowserScreen: View {
             } else {
                 List(favorites.locations) { favorite in
                     Button {
+                        #if os(tvOS)
+                        openTVFavorite(favorite)
+                        #else
                         favoriteBrowser.openFavorite(favorite) {
-                            #if os(tvOS)
-                            favoriteNavigation.append(.folder(favoriteBrowser.folderListing, favorite: favorite))
-                            #else
                             favoriteNavigation.append(.favoriteFiles(favorite))
-                            #endif
                         }
+                        #endif
                     } label: {
                         HStack(spacing: 24) {
                             Image(systemName: "folder")
@@ -974,7 +1155,7 @@ struct BrowserScreen: View {
         Group {
             #if os(tvOS)
             List {
-                tvOSPageHeading("Recently Viewed")
+                if navigationStyle != .noBar { tvOSPageHeading("Recently Viewed") }
                 if recentlyWatched.isEmpty {
                     Text("No Completed Videos")
                         .foregroundStyle(.secondary)
@@ -984,6 +1165,7 @@ struct BrowserScreen: View {
             .listStyle(.plain)
             .font(listPrimaryFont)
             .buttonBorderShape(.roundedRectangle)
+            .modifier(TVBarlessHeader(enabled: navigationStyle == .noBar) { tvOSPageHeading("Recently Viewed") })
             #else
             if recentlyWatched.isEmpty {
                 ContentUnavailableView("No Completed Videos", systemImage: "clock")
@@ -1355,9 +1537,13 @@ private struct MediaRowFocusHighlight: ViewModifier {
             .contentShape(Rectangle())
             .foregroundStyle(isFocused ? Color.black : Color.primary)
             .background {
-                if isFocused {
-                    RoundedRectangle(cornerRadius: 24).fill(.white)
-                }
+                RoundedRectangle(cornerRadius: 24)
+                    .fill(isFocused ? Color.white : Color.clear)
+            }
+            .transaction(value: isFocused) { transaction in
+                // Change the label and its highlight together when focus moves.
+                transaction.animation = nil
+                transaction.disablesAnimations = true
             }
     }
 }
@@ -1428,6 +1614,31 @@ private extension View {
 #endif
 
 #if os(tvOS)
+private struct TVBarlessHeader<Header: View>: ViewModifier {
+    let enabled: Bool
+    @ViewBuilder let header: () -> Header
+    private let focusClearance: CGFloat = 16
+
+    func body(content: Content) -> some View {
+        if enabled {
+            VStack(spacing: 0) {
+                header()
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 8)
+                    .background(Color.browserBackground)
+                    .zIndex(1)
+                content
+                    .scrollClipDisabled()
+                    .scrollEdgeEffectHidden(true, for: .top)
+                    // Make room outside the scroll viewport for the focused row.
+                    .padding(.top, focusClearance)
+            }
+        } else {
+            content
+        }
+    }
+}
+
 /// SwiftUI scene lifecycle owns foreground artwork work, including multi-scene app lifecycles.
 private struct TopShelfLifecycle: ViewModifier {
     let busy: Bool
@@ -1506,6 +1717,7 @@ private struct TVOLEDMode: ViewModifier {
     @State private var generation = 0
 
     private func wake() {
+        guard enabled, active, phase == .active else { return }
         dimmed = false
         generation += 1
     }

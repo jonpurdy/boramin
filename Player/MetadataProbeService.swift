@@ -94,6 +94,21 @@ enum MetadataProbeService {
     #if canImport(AetherEngine)
     @MainActor private static var activeThumbnailKeys = Set<String>()
     @MainActor private static var thumbnailWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
+    #if os(tvOS)
+    static let throttleBackgroundTasksKey = "throttleBackgroundTasks"
+    static let throttleBackgroundTasksDefault = true
+    @MainActor static var throttlesBackgroundTasks: Bool {
+        UserDefaults.standard.object(forKey: throttleBackgroundTasksKey) as? Bool ?? throttleBackgroundTasksDefault
+    }
+    @MainActor private static var thumbnailConcurrency: Int { throttlesBackgroundTasks ? 1 : 2 }
+    @MainActor private static var thumbnailReadyAt = ContinuousClock.now.advanced(by: .milliseconds(400))
+
+    @MainActor static func noteThumbnailNavigation() {
+        thumbnailReadyAt = ContinuousClock.now.advanced(by: .milliseconds(400))
+    }
+    #else
+    private static let thumbnailConcurrency = 2
+    #endif
 
     /// On-demand, device-local thumbnails. Callers control when to request and cancel work.
     @MainActor static func thumbnail(for file: PlaybackFile, modified: Double? = nil, duration: Double? = nil,
@@ -102,17 +117,26 @@ enum MetadataProbeService {
         let key = MediaMetadataCache.key(server: server, connectionID: file.connectionID, share: file.share,
                                         path: file.path, size: file.size)
         let generation = cache.generation
-        while activeThumbnailKeys.count >= 2 || activeThumbnailKeys.contains(key) {
-            if cache.contains(key, modified: modified, includingVideoFrames: true) { return cache.data(for: key) }
-            let id = UUID()
-            let (stream, continuation) = AsyncStream<Void>.makeStream()
-            thumbnailWaiters[id] = continuation
-            var iterator = stream.makeAsyncIterator()
-            _ = await iterator.next()
-            thumbnailWaiters.removeValue(forKey: id)
+        while true {
             guard !Task.isCancelled, cache.generation == generation else { return nil }
+            if cache.contains(key, modified: modified, includingVideoFrames: true) { return cache.data(for: key) }
+            if activeThumbnailKeys.count >= thumbnailConcurrency || activeThumbnailKeys.contains(key) {
+                let id = UUID()
+                let (stream, continuation) = AsyncStream<Void>.makeStream()
+                thumbnailWaiters[id] = continuation
+                var iterator = stream.makeAsyncIterator()
+                _ = await iterator.next()
+                thumbnailWaiters.removeValue(forKey: id)
+                continue
+            }
+            #if os(tvOS)
+            if throttlesBackgroundTasks, ContinuousClock.now < thumbnailReadyAt {
+                do { try await ContinuousClock().sleep(until: thumbnailReadyAt) } catch { return nil }
+                continue
+            }
+            #endif
+            break
         }
-        if cache.contains(key, modified: modified, includingVideoFrames: true) { return cache.data(for: key) }
         activeThumbnailKeys.insert(key)
         defer {
             activeThumbnailKeys.remove(key)

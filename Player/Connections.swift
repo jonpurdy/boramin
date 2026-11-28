@@ -61,6 +61,7 @@ struct VideoThumbnail: View {
     let progress: PlaybackProgress?
     let watched: Bool
     let canLoad: Bool
+    var displayWidth: CGFloat = VideoThumbnail.width
 
     @State private var cacheGeneration = ThumbnailCache.shared.generation
     @State private var visible = false
@@ -89,7 +90,7 @@ struct VideoThumbnail: View {
                     .overlay(alignment: .bottomTrailing) { statusBadge }
             }
         }
-        .frame(width: Self.width, height: Self.width * 9 / 16)
+        .frame(width: displayWidth, height: displayWidth * 9 / 16)
         .clipShape(.rect(cornerRadius: cornerRadius))
         .onReceive(ThumbnailCache.shared.$generation) { cacheGeneration = $0 }
         #if os(macOS)
@@ -106,7 +107,13 @@ struct VideoThumbnail: View {
         #endif
         .task(id: visible && canLoad ? request : nil) {
             guard visible, canLoad, rendered?.0 != request else { return }
+            #if os(tvOS)
+            if !MetadataProbeService.throttlesBackgroundTasks {
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            }
+            #else
             do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            #endif
             guard let data = await MetadataProbeService.thumbnail(for: file, modified: modified, duration: duration),
                   !Task.isCancelled else { return }
             let image = await Task.detached(priority: .utility) {

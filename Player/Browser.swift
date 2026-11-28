@@ -86,8 +86,13 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
         connectionID.flatMap { connections.connection(id: $0)?.title } ?? URL(string: host)?.host ?? "Files"
     }
     func canDelete(_ file: PlaybackFile) -> Bool { URL(string: file.server)?.scheme == "smb" }
-    @Published private var metadataJobs: [UUID: CancellationFlag] = [:]
-    var loadingMetadata: Bool { !metadataJobs.isEmpty }
+    private var metadataJobs: [UUID: CancellationFlag] = [:] {
+        didSet {
+            let loading = !metadataJobs.isEmpty
+            if loadingMetadata != loading { loadingMetadata = loading }
+        }
+    }
+    @Published private(set) var loadingMetadata = false
     var cancellation = CancellationFlag()
     private var operation: Task<Void, Never>?
     private var operationID: UUID?
@@ -478,8 +483,10 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
         }
         guard !Task.isCancelled, let record, self.session === session, share == currentShare,
               let index = entries.firstIndex(where: { $0.id == entry.id && $0.size == entry.size && $0.modified == entry.modified }) else { return }
-        entries[index].duration = record.duration
-        entries[index].codecs = record.codecs
+        var updatedEntry = entries[index]
+        updatedEntry.duration = record.duration
+        updatedEntry.codecs = record.codecs
+        entries[index] = updatedEntry
     }
     func loadWatchingMetadata(_ file: PlaybackFile) async {
         guard !busy, playing == nil else { return }

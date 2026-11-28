@@ -85,7 +85,37 @@ struct PlayerError: LocalizedError {
     }
 }
 
-/// Sample only while the debug overlay is visible. CPU 100% means one core.
+enum PlaybackStatusLight: String {
+    static let preferenceKey = "debugStatusLight"
+    static let diameter: CGFloat = 36
+    #if os(tvOS)
+    static let topInset: CGFloat = 30
+    static let trailingInset: CGFloat = 80
+    #else
+    static let topInset: CGFloat = 24
+    static let trailingInset: CGFloat = 24
+    #endif
+
+    case blue = "Inactive or measuring"
+    case green = "Normal playback"
+    case yellow = "Possible playback issue"
+    case orange = "Playback issue"
+    case red = "Severe playback issue"
+
+    var color: Color {
+        switch self {
+        case .blue: .blue
+        case .green: .green
+        case .yellow: .yellow
+        case .orange: .orange
+        case .red: .red
+        }
+    }
+
+    var accessibilityLabel: String { "Playback status: \(rawValue)" }
+}
+
+/// Sample only while playback diagnostics are visible. CPU 100% means one core.
 @MainActor final class PlaybackDebugStats {
     private struct Sample {
         let time: Double
@@ -103,17 +133,38 @@ struct PlayerError: LocalizedError {
     private var loading = false
     private var memoryPressure: DispatchSource.MemoryPressureEvent = .normal
     private var memoryMonitor: DispatchSourceMemoryPressure?
+    private var stalledSeconds = 0.0
+    private var severeVideoSeconds = 0.0
+    private var healthySamples = 0
+    private(set) var statusLight: PlaybackStatusLight = .blue
 
-    func lines(media: PreparedMedia, player: AVPlayer?, video: HardwareVideo?, engine: AetherEngine? = nil) -> [String] {
+    private enum Health: String {
+        case startingOrSeeking = "Starting or seeking"
+        case paused = "Paused"
+        case waitingForData = "Waiting for data"
+        case videoFallingBehind = "Video falling behind"
+        case unevenMotion = "Uneven motion suspected"
+        case lowBuffer = "Buffer getting low"
+        case unclear = "Cause unclear"
+        case normal = "Playing normally"
+        case healthyClockAndBuffer = "Clock and buffer healthy"
+        case measuring = "Measuring"
+
+        var light: PlaybackStatusLight {
+            switch self {
+            case .startingOrSeeking, .paused, .measuring: .blue
+            case .normal, .healthyClockAndBuffer: .green
+            case .unevenMotion, .lowBuffer, .unclear: .yellow
+            case .waitingForData, .videoFallingBehind: .orange
+            }
+        }
+    }
+
+    func lines(media: PreparedMedia, player: AVPlayer?, video: HardwareVideo?, engine: AetherEngine? = nil,
+               includeDetails: Bool = true) -> [String] {
         let engine = engine ?? media.streaming?.aetherPlayback?.engine
         let item = player?.currentItem
         let now = ProcessInfo.processInfo.systemUptime
-        let cpu = media_process_cpu_seconds()
-        var cpuText = "CPU (app): Unavailable"
-        if cpu >= 0, let old = previousCPU, let time = previousTime, now > time, cpu >= old {
-            cpuText = String(format: "CPU (app): %.1f%%", (cpu - old) / (now - time) * 100)
-        }
-        previousCPU = cpu >= 0 ? cpu : nil; previousTime = now
         if let video {
             if !loading {
                 loading = true
@@ -128,16 +179,24 @@ struct PlayerError: LocalizedError {
         let accessDropCount = !accessDrops.isEmpty && accessDrops.allSatisfy { $0 >= 0 } ? accessDrops.reduce(0, +) : nil
         let dropped = rendererFrames?.dropped ?? telemetry?.droppedFrameCount
             ?? accessDropCount
+        let health = healthLines(media: media, player: player, engine: engine, dropped: dropped,
+                                 now: now, includeDetails: includeDetails)
+        guard includeDetails else { return [] }
+        let cpu = media_process_cpu_seconds()
+        var cpuText = "CPU (app): Unavailable"
+        if cpu >= 0, let old = previousCPU, let time = previousTime, now > time, cpu >= old {
+            cpuText = String(format: "CPU (app): %.1f%%", (cpu - old) / (now - time) * 100)
+        }
+        previousCPU = cpu >= 0 ? cpu : nil; previousTime = now
         let total = rendererFrames?.total
         let frames = "Frames (dropped/total): \(dropped.map(String.init) ?? "Unavailable") / \(total.map(String.init) ?? "Unavailable")"
-        let health = healthLines(media: media, player: player, engine: engine, dropped: dropped, now: now)
         let bytes = media_process_resident_bytes()
         return health + [frames, cpuText, bytes > 0 ? String(format: "Memory (app): %.1f MiB", Double(bytes) / 1048576) : "Memory (app): Unavailable"]
     }
 
     private func healthLines(media: PreparedMedia, player: AVPlayer?, engine: AetherEngine?,
-                             dropped: Int?, now: Double) -> [String] {
-        if memoryMonitor == nil {
+                             dropped: Int?, now: Double, includeDetails: Bool) -> [String] {
+        if includeDetails, memoryMonitor == nil {
             let monitor = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
             monitor.setEventHandler { [weak self] in
                 MainActor.assumeIsolated {
@@ -193,21 +252,47 @@ struct PlayerError: LocalizedError {
         let lateFrames = comparable && sample.delay.map { delay in
             previous?.delay.map { delay - $0 > elapsed * 0.1 } ?? false
         } == true
-        let status: String
-        if starting || seeking { status = "Starting or seeking" }
-        else if paused { status = "Paused" }
+        let status: Health
+        if starting || seeking { status = .startingOrSeeking }
+        else if paused { status = .paused }
         else if let buffer, buffer < 0.5, waiting || slowClock,
-                read?.isReading == true || activeReadTime > 0 { status = "Waiting for data" }
-        else if let buffer, buffer >= 1, comparable, dropsIncreased || lowFPS { status = "Video falling behind" }
-        else if let buffer, buffer >= 1, lateFrames { status = "Uneven motion suspected" }
+                read?.isReading == true || activeReadTime > 0 { status = .waitingForData }
+        else if let buffer, buffer >= 1, comparable, dropsIncreased || lowFPS { status = .videoFallingBehind }
+        else if let buffer, buffer >= 1, lateFrames { status = .unevenMotion }
         else if let buffer, buffer < 2, comparable, read?.isReading == true || activeReadTime > 0,
-                let oldBuffer = previous?.buffer, oldBuffer - buffer > 0.25 { status = "Buffer getting low" }
-        else if waiting || slowClock || dropsIncreased || (comparable && lowFPS) { status = "Cause unclear" }
+                let oldBuffer = previous?.buffer, oldBuffer - buffer > 0.25 { status = .lowBuffer }
+        else if waiting || slowClock || dropsIncreased || (comparable && lowFPS) { status = .unclear }
         else if comparable, advance.isFinite, advance >= elapsed * 0.8, buffer != nil {
-            status = fps != nil && nominalFPS > 0 ? "Playing normally" : "Clock and buffer healthy"
+            status = fps != nil && nominalFPS > 0 ? .normal : .healthyClockAndBuffer
         }
-        else { status = "Measuring" }
+        else { status = .measuring }
 
+        let tryingToPlay = waiting || player?.timeControlStatus == .playing || engine?.state == .playing
+        let stalled = tryingToPlay && comparable && advance.isFinite && advance < elapsed * 0.1
+        let severeVideo = nominalFPS > 0 && (
+            fps.map { $0 < nominalFPS * 0.5 } == true ||
+            dropped.flatMap { count in previous?.dropped.map { Double(count - $0) > nominalFPS * elapsed * 0.5 } } == true
+        )
+        if starting || seeking || paused || !comparable || !tryingToPlay {
+            stalledSeconds = 0
+            severeVideoSeconds = 0
+        } else {
+            stalledSeconds = stalled ? stalledSeconds + elapsed : 0
+            severeVideoSeconds = severeVideo ? severeVideoSeconds + elapsed : 0
+        }
+        let light: PlaybackStatusLight
+        if stalledSeconds >= 3 || severeVideoSeconds >= 5 {
+            light = .red
+        } else if status == .measuring, buffer == nil, comparable, advance.isFinite, advance >= elapsed * 0.8 {
+            // Some routes report a clock and drops but no playable video buffer.
+            light = .green
+        } else {
+            light = status.light
+        }
+        healthySamples = light == .green ? min(2, healthySamples + 1) : 0
+        if light != .green || healthySamples == 2 { statusLight = light }
+
+        guard includeDetails else { return [] }
         let mediaRate = telemetry?.instantBitrateMbps ?? averageRate
         let rateLabel = telemetry?.instantBitrateMbps != nil ? "Media" : "File average"
         let bitrate = mediaRate.map { String(format: "%.1f Mbps", $0) } ?? "Unavailable"
@@ -215,8 +300,8 @@ struct PlayerError: LocalizedError {
             ?? (source == nil ? "Local" : read?.isReading == true ? "In progress" : "Idle")
         let runway = buffer.map { String(format: "%.1f s", $0) } ?? "Unavailable"
         let observed = fps.map { String(format: "%.1f fps", $0) } ?? "Unavailable"
-        var lines = ["Playback Health: \(status)", "\(rateLabel): \(bitrate) · Active reads: \(link)",
-                     "Playable buffer: \(runway) · Video enqueue rate: \(observed)"]
+        var lines = ["Playback Health: \(status.rawValue)", "\(rateLabel): \(bitrate)",
+                     "Active reads: \(link)", "Playable buffer: \(runway)", "Video enqueue rate: \(observed)"]
         switch ProcessInfo.processInfo.thermalState {
         case .serious: lines.append("Thermal state: Serious")
         case .critical: lines.append("Thermal state: Critical")
@@ -973,6 +1058,7 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
     private var probeBegan = 0.0
     private var playbackObservation: NSKeyValueObservation?
     private var debugPanel: UIView?
+    private var debugStatusDot: UIView?
     private var debugLabel: UILabel?
     private var debugTimer: Timer?
     private let debugStats = PlaybackDebugStats()
@@ -1361,12 +1447,48 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
         if enabled {
             installDebugInfo()
         } else {
-            debugTimer?.invalidate(); debugTimer = nil
             debugPanel?.removeFromSuperview(); debugPanel = nil; debugLabel = nil
+            if debugStatusDot == nil { debugTimer?.invalidate(); debugTimer = nil }
         }
     }
     private func installDebugInfo() {
-        guard debugPanel == nil, UserDefaults.standard.bool(forKey: "showDebugInfo"), let overlay = contentOverlayView else { return }
+        let defaults = UserDefaults.standard
+        let showDetails = defaults.bool(forKey: "showDebugInfo")
+        let showLight = defaults.bool(forKey: PlaybackStatusLight.preferenceKey)
+        guard showDetails || showLight, let overlay = contentOverlayView else { return }
+        if showLight, debugStatusDot == nil {
+            let dot = UIView()
+            dot.translatesAutoresizingMaskIntoConstraints = false
+            dot.isUserInteractionEnabled = false
+            dot.isAccessibilityElement = true
+            dot.layer.cornerRadius = PlaybackStatusLight.diameter / 2
+            dot.layer.borderWidth = 1
+            dot.layer.borderColor = UIColor.black.withAlphaComponent(0.65).cgColor
+            overlay.addSubview(dot)
+            NSLayoutConstraint.activate([
+                dot.topAnchor.constraint(equalTo: overlay.safeAreaLayoutGuide.topAnchor, constant: PlaybackStatusLight.topInset),
+                dot.trailingAnchor.constraint(equalTo: overlay.safeAreaLayoutGuide.trailingAnchor, constant: -PlaybackStatusLight.trailingInset),
+                dot.widthAnchor.constraint(equalToConstant: PlaybackStatusLight.diameter),
+                dot.heightAnchor.constraint(equalTo: dot.widthAnchor)
+            ])
+            debugStatusDot = dot
+        }
+        if showDetails, debugPanel == nil { installDebugPanel(in: overlay) }
+        if debugTimer != nil { return }
+        debugSampleTime = ProcessInfo.processInfo.systemUptime
+        debugSampleBytes = media.streaming?.source.fetchedBytes ?? 0
+        updateDebugInfo(now: debugSampleTime, initial: true)
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.active else { return }
+                self.updateDebugInfo(now: ProcessInfo.processInfo.systemUptime)
+            }
+        }
+        debugTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func installDebugPanel(in overlay: UIView) {
         let panel = UIView()
         panel.backgroundColor = UIColor.black.withAlphaComponent(0.65)
         panel.isUserInteractionEnabled = false
@@ -1390,25 +1512,25 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
             label.bottomAnchor.constraint(equalTo: panel.layoutMarginsGuide.bottomAnchor)
         ])
         debugPanel = panel; debugLabel = label
-        debugSampleTime = ProcessInfo.processInfo.systemUptime
-        debugSampleBytes = media.streaming?.source.fetchedBytes ?? 0
-        updateDebugInfo(now: debugSampleTime, initial: true)
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.active else { return }
-                self.updateDebugInfo(now: ProcessInfo.processInfo.systemUptime)
-            }
-        }
-        debugTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
     }
     private func updateDebugInfo(now: Double, initial: Bool = false) {
-        guard let label = debugLabel, initial || now - debugSampleTime >= 1 else { return }
+        let elapsed = now - debugSampleTime
+        guard initial || elapsed >= 0.9 else { return }
+        debugSampleTime = now
+        let stats = debugStats.lines(media: media, player: player, video: video, includeDetails: debugLabel != nil)
+        if let dot = debugStatusDot {
+            dot.backgroundColor = UIColor(debugStats.statusLight.color)
+            dot.accessibilityLabel = debugStats.statusLight.accessibilityLabel
+        }
+        guard let label = debugLabel else {
+            debugSampleBytes = media.streaming?.source.fetchedBytes ?? 0
+            return
+        }
         let network: String
         let cache: String
         if let source = media.streaming?.source {
             let metrics = source.transferMetrics
-            let rate = initial ? 0 : Double(max(0, metrics.fetched - debugSampleBytes)) / max(0.001, now - debugSampleTime) / 1_000_000
+            let rate = initial ? 0 : Double(max(0, metrics.fetched - debugSampleBytes)) / max(0.001, elapsed) / 1_000_000
             network = String(format: "Network: %.2f MB/s", rate)
             cache = String(format: "Cache: %.1f / %.0f MiB", Double(metrics.cached) / 1_048_576, Double(metrics.capacity) / 1_048_576)
             debugSampleBytes = metrics.fetched
@@ -1419,8 +1541,7 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
         let resolution = media.info.width > 0 && media.info.height > 0 ? "\(media.info.width) × \(media.info.height)" : "Unknown"
         let fps = media.info.frame_rate > 0 ? String(format: "%.2f fps", media.info.frame_rate) : "fps unknown"
         let decoder = media.usesSampleBufferVideo && media.info.vp9 != 0 ? "Hardware Decoding" : "System Decoding (HW/SW unknown)"
-        label.text = ([network, cache, "Video: \(resolution), \(fps)", "Decoder: \(decoder)"] + media.codecDebugLines(tracks: tracks) + debugStats.lines(media: media, player: player, video: video)).joined(separator: "\n")
-        debugSampleTime = now
+        label.text = ([network, cache, "Video: \(resolution), \(fps)", "Decoder: \(decoder)"] + media.codecDebugLines(tracks: tracks) + stats).joined(separator: "\n")
     }
     private func observeCompletion(_ item: AVPlayerItem) {
         if let ended { NotificationCenter.default.removeObserver(ended) }
@@ -1780,6 +1901,7 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
         tracks?.stop(); tracks = nil
         #endif
         debugPanel?.removeFromSuperview(); debugPanel = nil; debugLabel = nil
+        debugStatusDot?.removeFromSuperview(); debugStatusDot = nil
         debugTimer?.invalidate(); debugTimer = nil
         playbackObservation = nil
         exercise?.cancel(); exercise = nil
