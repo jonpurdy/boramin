@@ -66,7 +66,13 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
     @Published private(set) var busy = false
     @Published private(set) var status = ""
     @Published var error: String?
-    @Published var playing: PreparedMedia?
+    @Published var playing: PreparedMedia? {
+        didSet {
+            #if os(tvOS)
+            if oldValue != nil, playing == nil { MetadataProbeService.notePlaybackDismissal() }
+            #endif
+        }
+    }
     let connections: ConnectionPreferences
     private let metadataCache: MediaMetadataCache
     private var session: RemoteSession?
@@ -471,6 +477,10 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
         let key = MediaMetadataCache.key(server: session.url, connectionID: connectionID, share: share, path: entry.path, size: entry.size)
         var record = metadataCache.value(for: key, modified: entry.modified)
         if record?.codecs?.audioTrackCount == nil {
+            #if os(tvOS)
+            guard await MetadataProbeService.waitAfterPlayback(), !busy, playing == nil,
+                  self.session === session, share == currentShare else { return }
+            #endif
             let flag = CancellationFlag()
             let job = UUID()
             metadataJobs[job] = flag
@@ -491,8 +501,12 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
     func loadWatchingMetadata(_ file: PlaybackFile) async {
         guard !busy, playing == nil else { return }
         let key = MediaMetadataCache.key(server: URL(string: file.server)!, connectionID: file.connectionID, share: file.share, path: file.path, size: file.size)
-        guard metadataCache.value(for: key)?.codecs?.audioTrackCount == nil,
-              let saved = connections.resolve(id: file.connectionID, server: file.server, username: file.username, domain: file.domain, share: file.share),
+        guard metadataCache.value(for: key)?.codecs?.audioTrackCount == nil else { return }
+        #if os(tvOS)
+        guard await MetadataProbeService.waitAfterPlayback(), !busy, playing == nil,
+              metadataCache.value(for: key)?.codecs?.audioTrackCount == nil else { return }
+        #endif
+        guard let saved = connections.resolve(id: file.connectionID, server: file.server, username: file.username, domain: file.domain, share: file.share),
               let url = URL(string: saved.server),
               let manager = try? RemoteSession.make(server: url.absoluteString, username: saved.username, domain: saved.domain,
                     password: connections.password(connectionID: saved.id) ?? "", timeout: 5) else { return }
@@ -576,17 +590,20 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
         refreshProgress()
     }
     func refreshProgress() {
-        if let session {
-            let progress = PlaybackPositions.shared.allProgress()
-            entries = entries.map { entry in
-                var updated = entry
-                if !entry.directory {
-                    updated.progress = progress[PlaybackPositions.key(server: session.url,
-                        share: share, path: entry.path, size: entry.size)]
-                }
-                return updated
+        guard let session, !entries.isEmpty else { return }
+        let progress = PlaybackPositions.shared.allProgress()
+        let server = session.url
+        let share = self.share
+        var updatedEntries: [BrowserEntry]?
+        for (index, entry) in entries.enumerated() where !entry.directory {
+            let updated = progress.isEmpty ? nil : progress[PlaybackPositions.key(server: server,
+                share: share, path: entry.path, size: entry.size)]
+            if updated != entry.progress {
+                if updatedEntries == nil { updatedEntries = entries }
+                updatedEntries?[index].progress = updated
             }
         }
+        if let updatedEntries { entries = updatedEntries }
     }
     func perform(_ message: String, invalidateConnectionOnFailure: Bool = true, action: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }

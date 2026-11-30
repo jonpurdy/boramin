@@ -2,7 +2,6 @@
 import Foundation
 import TVServices
 import OSLog
-import CryptoKit
 import Combine
 
 /// Shared presentation state for the native tvOS activity indicator, including sheets.
@@ -18,7 +17,7 @@ extension Notification.Name {
 }
 
 @MainActor enum TopShelfPublisher {
-    private static let logger = Logger(subsystem: BoraMinIdentity.bundleIdentifier, category: "TopShelf")
+    private nonisolated static let logger = Logger(subsystem: BoraMinIdentity.bundleIdentifier, category: "TopShelf")
 
     private static var foreground = false
     private static var browsingBusy = false
@@ -27,6 +26,10 @@ extension Notification.Name {
     private static var task: Task<Void, Never>?
     private static var cancellation: CancellationFlag?
     private static var session: RemoteSession?
+    private static var publishTask: Task<Void, Never>?
+    private static var refreshPending = false
+    private static var forcePending = false
+    private static var clearPending = false
 
     static func setForeground(_ active: Bool) {
         guard foreground != active else { refresh(force: active); return }
@@ -49,41 +52,27 @@ extension Notification.Name {
     static func clearArtworkCache() {
         artworkCleared = true
         stopReads()
-        if let directory = TopShelfSnapshot.url?.deletingLastPathComponent(),
-           let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
-            for file in files where TopShelfSnapshot.isArtworkFilename(file.lastPathComponent) {
-                try? FileManager.default.removeItem(at: file)
-            }
-        }
+        clearPending = true
         refresh(force: true)
     }
     private static func key(_ file: PlaybackFile) -> String? {
         guard let server = URL(string: file.server) else { return nil }
         return MediaMetadataCache.key(server: server, connectionID: file.connectionID, share: file.share, path: file.path, size: file.size)
     }
-    private static func publishedArtwork(_ file: PlaybackFile?) -> String? {
-        guard let file, let key = key(file), let png = ThumbnailCache.shared.data(for: key) else { return nil }
-        let filename = SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined() + ".png"
-        guard let url = TopShelfSnapshot.artworkURL(filename) else { return nil }
-        do {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if !FileManager.default.fileExists(atPath: url.path) { try png.write(to: url, options: .atomic) }
-            return filename
-        } catch { return nil }
-    }
     private static func scheduleReads() {
         guard foreground, !browsingBusy, !artworkCleared, task == nil,
               PlaybackPositions.shared.watching().contains(where: { item in
                   item.file.flatMap { key($0) }.map { !attempted.contains($0) } ?? false
               }) else { return }
-        logger.info("Starting Watching artwork checks")
-        TVBackgroundActivity.shared.artwork = true
         task = Task { @MainActor in
             defer {
                 task = nil; cancellation = nil; session = nil
                 TVBackgroundActivity.shared.artwork = false
                 refresh()
             }
+            guard await MetadataProbeService.waitAfterPlayback(), foreground, !browsingBusy else { return }
+            logger.info("Starting Watching artwork checks")
+            TVBackgroundActivity.shared.artwork = true
             while foreground && !browsingBusy && !Task.isCancelled {
                 guard let file = PlaybackPositions.shared.watching().compactMap(\.file)
                     .first(where: { key($0).map { !attempted.contains($0) } ?? false }),
@@ -133,30 +122,65 @@ extension Notification.Name {
             return
         }
         scheduleReads()
-        let entries = PlaybackPositions.shared.watching().map {
-            TopShelfEntry(id: $0.id, title: $0.file?.name ?? "Saved video · \($0.id.prefix(6))", artwork: publishedArtwork($0.file))
+        refreshPending = true
+        forcePending = forcePending || force
+        guard publishTask == nil else { return }
+        publishTask = Task {
+            while refreshPending {
+                refreshPending = false
+                let force = forcePending
+                forcePending = false
+                let clear = clearPending
+                clearPending = false
+                let directory = url.deletingLastPathComponent()
+                var entries: [TopShelfEntry] = []
+                for item in PlaybackPositions.shared.watching() {
+                    var artwork: String?
+                    if !clear, let artworkKey = item.file.flatMap(key) {
+                        artwork = await ThumbnailCache.shared.publishArtwork(for: artworkKey, in: directory)
+                    }
+                    entries.append(TopShelfEntry(id: item.id, title: item.file?.name ?? "Saved video · \(item.id.prefix(6))",
+                                                 artwork: artwork))
+                    if clearPending { break }
+                }
+                if clearPending { continue }
+                let snapshot = entries
+                let changed = await Task.detached(priority: .utility) {
+                    Self.writeSnapshot(snapshot, to: url, purgeArtwork: clear)
+                }.value
+                if !clearPending, let changed, changed || force {
+                    TVTopShelfContentProvider.topShelfContentDidChange()
+                }
+            }
+            publishTask = nil
         }
+    }
+
+    private nonisolated static func writeSnapshot(_ entries: [TopShelfEntry], to url: URL, purgeArtwork: Bool) -> Bool? {
         let previous = (try? Data(contentsOf: url)).flatMap {
             try? JSONDecoder().decode([TopShelfEntry].self, from: $0)
         }
-        if previous == entries {
-            if force { TVTopShelfContentProvider.topShelfContentDidChange() }
-            return
-        }
-        guard let data = try? JSONEncoder().encode(entries) else { return }
+        let changed = previous != entries
+        let directory = url.deletingLastPathComponent()
         do {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try data.write(to: url, options: .atomic)
-            let retained = Set(entries.compactMap(\.artwork))
-            for file in try FileManager.default.contentsOfDirectory(at: url.deletingLastPathComponent(), includingPropertiesForKeys: nil)
-                where TopShelfSnapshot.artworkURL(file.lastPathComponent) != nil && !retained.contains(file.lastPathComponent) {
-                try? FileManager.default.removeItem(at: file)
+            if changed {
+                let data = try JSONEncoder().encode(entries)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try data.write(to: url, options: .atomic)
             }
-            logger.info("Published Top Shelf snapshot with \(entries.count) items")
-            TVTopShelfContentProvider.topShelfContentDidChange()
+            if changed || purgeArtwork {
+                let retained = Set(entries.compactMap(\.artwork))
+                let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                for file in files where TopShelfSnapshot.isArtworkFilename(file.lastPathComponent)
+                    && !retained.contains(file.lastPathComponent) {
+                    try? FileManager.default.removeItem(at: file)
+                }
+            }
+            return changed
         } catch {
             let error = error as NSError
             logger.error("Top Shelf snapshot write failed: domain=\(error.domain, privacy: .public) code=\(error.code)")
+            return nil
         }
     }
 }

@@ -287,12 +287,25 @@ private struct PlaybackTracksPanel: View {
 
 #endif
 
+struct PlaybackStatusLightPicker: View {
+    @Binding var selection: PlaybackStatusLightMode
+
+    var body: some View {
+        Picker(PlaybackStatusLightMode.title, selection: $selection) {
+            ForEach(PlaybackStatusLightMode.allCases, id: \.self) { mode in
+                Text(mode.rawValue).tag(mode)
+            }
+        }
+    }
+}
+
 struct PlaybackMenuButtons: View {
     @ObservedObject var tracks: PlaybackTracks
     @AppStorage("showDebugInfo") private var showDebugInfo = false
+    @AppStorage(PlaybackStatusLightMode.preferenceKey) private var statusLightMode = PlaybackStatusLightMode.legacyDefault
     let mediaID: UUID
     var onRouteChanged: () -> Void
-    var onDebugChanged: (Bool) -> Void
+    var onDebugSettingsChanged: () -> Void
     var body: some View {
         HStack {
             PlaybackTracksButton(tracks: tracks, supplementalOnly: true)
@@ -301,7 +314,8 @@ struct PlaybackMenuButtons: View {
                 .equatable()
             #endif
         }
-        .onChange(of: showDebugInfo) { _, enabled in onDebugChanged(enabled) }
+        .onChange(of: showDebugInfo) { _, _ in onDebugSettingsChanged() }
+        .onChange(of: statusLightMode) { _, _ in onDebugSettingsChanged() }
     }
 }
 
@@ -313,6 +327,7 @@ struct PlaybackSettingsMenu: View, Equatable {
     #endif
     let onRouteChanged: () -> Void
     @AppStorage("showDebugInfo") private var showDebug = false
+    @AppStorage(PlaybackStatusLightMode.preferenceKey) private var statusLightMode = PlaybackStatusLightMode.legacyDefault
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.mediaID == rhs.mediaID
@@ -323,6 +338,24 @@ struct PlaybackSettingsMenu: View, Equatable {
             AVPlayerPreferenceToggle(onChange: onRouteChanged)
             SubtitleSizeMenu()
             Toggle("Show Debug Info", isOn: $showDebug)
+            #if os(tvOS)
+            Menu(PlaybackStatusLightMode.title) {
+                ForEach(PlaybackStatusLightMode.allCases, id: \.self) { mode in
+                    Button {
+                        statusLightMode = mode
+                    } label: {
+                        if mode == statusLightMode {
+                            Label(mode.rawValue, systemImage: "checkmark")
+                        } else {
+                            Text(mode.rawValue)
+                        }
+                    }
+                    .menuActionDismissBehavior(.enabled)
+                }
+            }
+            #else
+            PlaybackStatusLightPicker(selection: $statusLightMode)
+            #endif
         } label: {
             #if os(tvOS)
             TVPlaybackMenuIcon(title: "Settings", symbol: "gearshape")
@@ -330,6 +363,7 @@ struct PlaybackSettingsMenu: View, Equatable {
             Label("Settings", systemImage: "gearshape").labelStyle(.iconOnly)
             #endif
         }
+        .menuOrder(.fixed)
         #if os(tvOS)
         .menuStyle(.button)
         .buttonStyle(.borderless)

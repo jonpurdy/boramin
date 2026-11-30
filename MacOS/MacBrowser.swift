@@ -90,11 +90,9 @@ struct MacLibraryView: View {
             if value == .active { ICloudSync.shared.schedule(); refreshSavedLists() }
         }
         .onReceive(NotificationCenter.default.publisher(for: ICloudSync.dataChanged)) { _ in
-            refreshSavedLists()
             Task { await library.files.automaticallyConnect() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("BoraMinPlaybackSync"))) { _ in refreshSavedLists() }
-        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: UserDefaults.standard)) { _ in refreshSavedLists() }
+        .onReceive(ICloudSync.browserChanges) { _ in refreshSavedLists() }
     }
     private var favoriteTable: some View {
         Table(favorites.locations.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }, selection: $favoriteSelection) {
@@ -233,7 +231,6 @@ private struct MacFilesRoot: View {
 private struct MacFileRow: Identifiable {
     let id: String
     let name: String
-    let displayName: String
     let directory: Bool
     let size: Int64
     let entry: BrowserEntry?
@@ -261,12 +258,13 @@ private struct MacFilesView: View {
     @AppStorage("showVideoThumbnails") private var showVideoThumbnails = false
     @Environment(\.defaultMinListRowHeight) private var defaultRowHeight
     @Environment(\.scenePhase) private var phase
-    private var rows: [MacFileRow] {
-        let rows = browser.isShareListing ? browser.shares.map { MacFileRow(id: $0, name: $0, displayName: $0, directory: true, size: 0, entry: nil) } :
-            browser.entries.filter { allFiles || $0.directory || $0.playable }.map { MacFileRow(id: $0.id, name: $0.name, displayName: $0.displayName, directory: $0.directory, size: $0.size, entry: $0) }
+    private func makeRows() -> [MacFileRow] {
+        let rows = browser.isShareListing ? browser.shares.map { MacFileRow(id: $0, name: $0, directory: true, size: 0, entry: nil) } :
+            browser.entries.filter { allFiles || $0.directory || $0.playable }.map { MacFileRow(id: $0.id, name: $0.name, directory: $0.directory, size: $0.size, entry: $0) }
         return rows.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }.sorted(using: sortOrder)
     }
     var body: some View {
+        let rows = makeRows()
         Table(rows, selection: $selection, sortOrder: $sortOrder) {
             TableColumn("Name", value: \.name) { row in
                 HStack(alignment: .center, spacing: 6) {

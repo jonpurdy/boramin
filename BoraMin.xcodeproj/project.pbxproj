@@ -39,6 +39,17 @@
 			<key>sourceTree</key>
 			<string>SOURCE_ROOT</string>
 		</dict>
+		<key>04C8EEADF1C121CAA5BC0D5E</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Shared/ICloudSyncWorker.swift</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
+		</dict>
 		<key>05501BE19F6544B32B5B091E</key>
 		<dict>
 			<key>buildActionMask</key>
@@ -251,7 +262,7 @@
 				<key>INFOPLIST_FILE</key>
 				<string>tvOS/TopShelf/Info.plist</string>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.1</string>
+				<string>0.8.2</string>
 				<key>PRODUCT_BUNDLE_IDENTIFIER</key>
 				<string>$(BORAMIN_APP_BUNDLE_ID).TopShelf</string>
 				<key>PRODUCT_NAME</key>
@@ -469,7 +480,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-tvos-simulator/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.1</string>
+				<string>0.8.2</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-lavformat</string>
@@ -551,7 +562,7 @@
 				<key>MACOSX_DEPLOYMENT_TARGET</key>
 				<string>15.0</string>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.1</string>
+				<string>0.8.2</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-framework</string>
@@ -985,6 +996,13 @@
 			<key>sourceTree</key>
 			<string>SOURCE_ROOT</string>
 		</dict>
+		<key>34B474F96387B6EF1B98F799</key>
+		<dict>
+			<key>fileRef</key>
+			<string>04C8EEADF1C121CAA5BC0D5E</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
 		<key>38DF20A134AF2F56FE5F7BEB</key>
 		<dict>
 			<key>fileRef</key>
@@ -1039,7 +1057,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-tvos-simulator/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.1</string>
+				<string>0.8.2</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-framework</string>
@@ -1133,7 +1151,7 @@
 				<key>INFOPLIST_FILE</key>
 				<string>tvOS/TopShelf/Info.plist</string>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.1</string>
+				<string>0.8.2</string>
 				<key>PRODUCT_BUNDLE_IDENTIFIER</key>
 				<string>$(BORAMIN_APP_BUNDLE_ID).TopShelf</string>
 				<key>PRODUCT_NAME</key>
@@ -1284,7 +1302,7 @@
 				<key>MACOSX_DEPLOYMENT_TARGET</key>
 				<string>15.0</string>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.1</string>
+				<string>0.8.2</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-lavformat</string>
@@ -1363,7 +1381,7 @@
 				<key>MACOSX_DEPLOYMENT_TARGET</key>
 				<string>15.0</string>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.1</string>
+				<string>0.8.2</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-lavformat</string>
@@ -1527,7 +1545,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-ios/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.1</string>
+				<string>0.8.2</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-lavformat</string>
@@ -1754,6 +1772,7 @@
 				<string>5079A3C720BF5B1C147EA58A</string>
 				<string>9931584D18C08963252E5CF2</string>
 				<string>824362E031C424861C536F69</string>
+				<string>FEE5F8B1A41C7EDB07B8FF2D</string>
 				<string>297E05E9D032B6AB17C38C98</string>
 				<string>EBB5C9E4BCB41ED7D94938BD</string>
 				<string>14E034DA731B7B3CBEEF1D11</string>
@@ -1771,6 +1790,7 @@
 				<string>24C1954389ED470BB10BFDDE</string>
 				<string>01696CE8CE9C62EA71985690</string>
 				<string>3B576563B74800812453E33B</string>
+				<string>34B474F96387B6EF1B98F799</string>
 				<string>A0942B6D368BAA89506B3390</string>
 			</array>
 			<key>isa</key>
@@ -1914,6 +1934,13 @@
 			<key>sourceTree</key>
 			<string>SOURCE_ROOT</string>
 		</dict>
+		<key>80CC997BE50400FA100ACDEA</key>
+		<dict>
+			<key>fileRef</key>
+			<string>C059A78B661D0CB34C5DAB6F</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
 		<key>80F0D1B012166F56DB429F3B</key>
 		<dict>
 			<key>isa</key>
@@ -1999,7 +2026,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-tvos-simulator/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.1</string>
+				<string>0.8.2</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-framework</string>
@@ -2047,6 +2074,13 @@
 		<dict>
 			<key>fileRef</key>
 			<string>1C47D46A3644D510C3DD4CC1</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
+		<key>877C23AA197419B319B2DC93</key>
+		<dict>
+			<key>fileRef</key>
+			<string>04C8EEADF1C121CAA5BC0D5E</string>
 			<key>isa</key>
 			<string>PBXBuildFile</string>
 		</dict>
@@ -2212,7 +2246,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-tvos-simulator/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.1</string>
+				<string>0.8.2</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-lavformat</string>
@@ -2307,7 +2341,7 @@
 				<key>MACOSX_DEPLOYMENT_TARGET</key>
 				<string>15.0</string>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.1</string>
+				<string>0.8.2</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-framework</string>
@@ -2408,6 +2442,7 @@
 				<string>6F65B9A52CD5693421BC1BCB</string>
 				<string>6357C6E7CF5C3540DE52813C</string>
 				<string>801F71984C7B700CD646634C</string>
+				<string>C059A78B661D0CB34C5DAB6F</string>
 				<string>C4783C326BC6B16251AFB3A1</string>
 				<string>C3F3AB5FFE8FC2436B20E075</string>
 				<string>DBDD87168CAD542C82B91193</string>
@@ -2488,7 +2523,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-ios/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.1</string>
+				<string>0.8.2</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-framework</string>
@@ -2578,7 +2613,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-ios/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.1</string>
+				<string>0.8.2</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-framework</string>
@@ -2808,6 +2843,13 @@
 			<key>relativePath</key>
 			<string>vendor/AetherEngine</string>
 		</dict>
+		<key>B6D26E0F3CA6FCE28315689B</key>
+		<dict>
+			<key>fileRef</key>
+			<string>C059A78B661D0CB34C5DAB6F</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
 		<key>B6F03C79948980C9C9C49D4A</key>
 		<dict>
 			<key>buildActionMask</key>
@@ -2829,6 +2871,7 @@
 			<key>children</key>
 			<array>
 				<string>C149F867928E396D05FA3014</string>
+				<string>04C8EEADF1C121CAA5BC0D5E</string>
 			</array>
 			<key>isa</key>
 			<string>PBXGroup</string>
@@ -2936,6 +2979,17 @@
 			<string>sourcecode.swift</string>
 			<key>path</key>
 			<string>MacOS/MacPlayback.swift</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
+		</dict>
+		<key>C059A78B661D0CB34C5DAB6F</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Player/Feedback.swift</string>
 			<key>sourceTree</key>
 			<string>SOURCE_ROOT</string>
 		</dict>
@@ -3203,6 +3257,7 @@
 				<string>3C379753FDD60EB4F20C1E89</string>
 				<string>A77A1C3430087C61D280F14B</string>
 				<string>D3ABDBDAE2DFD40531551B13</string>
+				<string>B6D26E0F3CA6FCE28315689B</string>
 				<string>CA57EB59CB6C69D4B806C9D8</string>
 				<string>B0A1536B60558E657951614F</string>
 				<string>25CF1FE6A83890FCEAF8898C</string>
@@ -3220,6 +3275,7 @@
 				<string>2B1AE8CE5AC651D3ABE0F08B</string>
 				<string>E2037F50932B17C1E6E91D1E</string>
 				<string>F5870BFAB7FD20545C508FDC</string>
+				<string>D50CC308FA740D065CE090B2</string>
 				<string>8326FB8BC491C44C3877D29D</string>
 				<string>C37AA2FEE2C6BD7711284AC0</string>
 				<string>57D64858DC7802C1911D65C0</string>
@@ -3267,7 +3323,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-ios/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.1</string>
+				<string>0.8.2</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-lavformat</string>
@@ -3333,6 +3389,13 @@
 			<string>iOS/BoraMinApp.swift</string>
 			<key>sourceTree</key>
 			<string>SOURCE_ROOT</string>
+		</dict>
+		<key>D50CC308FA740D065CE090B2</key>
+		<dict>
+			<key>fileRef</key>
+			<string>04C8EEADF1C121CAA5BC0D5E</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
 		</dict>
 		<key>D73DA778FF676E11CE0D974E</key>
 		<dict>
@@ -3499,6 +3562,7 @@
 				<string>94E503941B6D5AA2005C0D42</string>
 				<string>6CC808038E7646C256400893</string>
 				<string>542A9558DDA10A15976E4997</string>
+				<string>80CC997BE50400FA100ACDEA</string>
 				<string>C4805227358EFCB208537216</string>
 				<string>88AF5F5E4C34577FEE95520C</string>
 				<string>7158AC664204BD02A08F5542</string>
@@ -3516,6 +3580,7 @@
 				<string>39A6726889896B2E406B7643</string>
 				<string>8BFEBE084852D372926ADF0F</string>
 				<string>EAE2D7A709A1659738043C3A</string>
+				<string>877C23AA197419B319B2DC93</string>
 				<string>5E95C2389ECE12C2A1BBEF4C</string>
 				<string>F1B1E3497E6A1E25B95FA53E</string>
 				<string>51A85AFF089FE4C93EDA47EE</string>
@@ -3902,6 +3967,13 @@
 		<dict>
 			<key>fileRef</key>
 			<string>E117690D504439631AA709FF</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
+		<key>FEE5F8B1A41C7EDB07B8FF2D</key>
+		<dict>
+			<key>fileRef</key>
+			<string>C059A78B661D0CB34C5DAB6F</string>
 			<key>isa</key>
 			<string>PBXBuildFile</string>
 		</dict>

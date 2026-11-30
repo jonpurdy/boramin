@@ -5,7 +5,8 @@ struct MacSettingsView: View {
     @ObservedObject private var cloud = ICloudSync.shared
     @AppStorage("displayAllFiles") private var allFiles = false
     @AppStorage("showDebugInfo") private var debug = false
-    @AppStorage(PlaybackStatusLight.preferenceKey) private var showDebugStatusLight = false
+    @AppStorage(PlaybackStatusLightMode.preferenceKey) private var statusLightMode = PlaybackStatusLightMode.legacyDefault
+    @State private var showingFeedback = false
     @State private var showingLicences = false
     @State private var showingDeveloperSettings = false
     var body: some View {
@@ -26,10 +27,11 @@ struct MacSettingsView: View {
             }
             Section {
                 Toggle("Show Debug Info", isOn: $debug)
-                Toggle("Debug Status Light", isOn: $showDebugStatusLight)
+                PlaybackStatusLightPicker(selection: $statusLightMode)
                 Button("Developer") { showingDeveloperSettings = true }
             }
             Section {
+                Button("Send Feedback") { showingFeedback = true }
                 Button("Licences") { showingLicences = true }
             } footer: {
                 SettingsVersionFooter()
@@ -51,6 +53,12 @@ struct MacSettingsView: View {
                 }
             }
             .frame(width: 560, height: 200)
+        }
+        .sheet(isPresented: $showingFeedback) {
+            NavigationStack {
+                FeedbackView()
+            }
+            .frame(width: 560, height: 330)
         }
         .sheet(isPresented: $showingLicences) {
             NavigationStack {

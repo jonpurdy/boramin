@@ -85,9 +85,34 @@ struct PlayerError: LocalizedError {
     }
 }
 
+enum PlaybackStatusLightMode: String, CaseIterable {
+    case off = "Off"
+    case warningsOnly = "Warning or Errors Only"
+    case on = "On"
+
+    static let title = "Debug Status Light"
+    static let preferenceKey = "debugStatusLightMode"
+
+    static var legacyDefault: Self {
+        UserDefaults.standard.bool(forKey: "debugStatusLight") ? .on : .off
+    }
+
+    static var current: Self {
+        get { UserDefaults.standard.string(forKey: preferenceKey).flatMap(Self.init(rawValue:)) ?? legacyDefault }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: preferenceKey) }
+    }
+
+    func shows(_ status: PlaybackStatusLight) -> Bool {
+        switch self {
+        case .off: false
+        case .warningsOnly: status != .green && status != .blue
+        case .on: true
+        }
+    }
+}
+
 enum PlaybackStatusLight: String {
-    static let preferenceKey = "debugStatusLight"
-    static let diameter: CGFloat = 36
+    static let diameter: CGFloat = 24
     #if os(tvOS)
     static let topInset: CGFloat = 30
     static let trailingInset: CGFloat = 80
@@ -114,6 +139,35 @@ enum PlaybackStatusLight: String {
 
     var accessibilityLabel: String { "Playback status: \(rawValue)" }
 }
+
+#if os(tvOS)
+struct PlaybackStatusLightPlacement {
+    private var index: Int?
+    private var nextMove = 0.0
+
+    mutating func offset(enabled: Bool, now: Double) -> CGPoint {
+        guard enabled else {
+            index = nil
+            return .zero
+        }
+        let columns = 6
+        let count = columns * 4
+        if let previous = index {
+            if now >= nextMove {
+                let candidate = Int.random(in: 0..<(count - 1))
+                index = candidate < previous ? candidate : candidate + 1
+                nextMove = now + 120
+            }
+        } else {
+            index = Int.random(in: 0..<count)
+            nextMove = now + 120
+        }
+        let position = index ?? 0
+        let step = PlaybackStatusLight.diameter + 6
+        return CGPoint(x: CGFloat(position % columns) * step, y: CGFloat(position / columns) * step)
+    }
+}
+#endif
 
 /// Sample only while playback diagnostics are visible. CPU 100% means one core.
 @MainActor final class PlaybackDebugStats {
@@ -1059,6 +1113,11 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
     private var playbackObservation: NSKeyValueObservation?
     private var debugPanel: UIView?
     private var debugStatusDot: UIView?
+    #if os(tvOS)
+    private var debugLightPlacement = PlaybackStatusLightPlacement()
+    private var debugLightTop: NSLayoutConstraint?
+    private var debugLightTrailing: NSLayoutConstraint?
+    #endif
     private var debugLabel: UILabel?
     private var debugTimer: Timer?
     private let debugStats = PlaybackDebugStats()
@@ -1222,7 +1281,7 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
                 self?.video?.seek(to: item.currentTime().seconds)
             }
         }
-        installDebugInfo()
+        updateDebugOverlays()
         readiness = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             DispatchQueue.main.async {
                 guard let self, self.active else { return }
@@ -1442,37 +1501,48 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
         stop()
         onDismiss()
     }
-    private func setDebugInfoVisible(_ enabled: Bool) {
-        guard active else { return }
-        if enabled {
-            installDebugInfo()
-        } else {
-            debugPanel?.removeFromSuperview(); debugPanel = nil; debugLabel = nil
-            if debugStatusDot == nil { debugTimer?.invalidate(); debugTimer = nil }
-        }
-    }
-    private func installDebugInfo() {
+    private func updateDebugOverlays() {
+        guard active, let overlay = contentOverlayView else { return }
         let defaults = UserDefaults.standard
         let showDetails = defaults.bool(forKey: "showDebugInfo")
-        let showLight = defaults.bool(forKey: PlaybackStatusLight.preferenceKey)
-        guard showDetails || showLight, let overlay = contentOverlayView else { return }
+        let lightMode = PlaybackStatusLightMode.current
+        let showLight = lightMode != .off
+        if !showDetails {
+            debugPanel?.removeFromSuperview(); debugPanel = nil; debugLabel = nil
+        }
+        if !showLight {
+            debugStatusDot?.removeFromSuperview(); debugStatusDot = nil
+            #if os(tvOS)
+            debugLightTop = nil; debugLightTrailing = nil
+            #endif
+        }
+        guard showDetails || showLight else {
+            debugTimer?.invalidate(); debugTimer = nil
+            return
+        }
         if showLight, debugStatusDot == nil {
             let dot = UIView()
             dot.translatesAutoresizingMaskIntoConstraints = false
             dot.isUserInteractionEnabled = false
             dot.isAccessibilityElement = true
+            dot.backgroundColor = UIColor(debugStats.statusLight.color)
+            dot.accessibilityLabel = debugStats.statusLight.accessibilityLabel
             dot.layer.cornerRadius = PlaybackStatusLight.diameter / 2
-            dot.layer.borderWidth = 1
-            dot.layer.borderColor = UIColor.black.withAlphaComponent(0.65).cgColor
             overlay.addSubview(dot)
+            let top = dot.topAnchor.constraint(equalTo: overlay.safeAreaLayoutGuide.topAnchor, constant: PlaybackStatusLight.topInset)
+            let trailing = dot.trailingAnchor.constraint(equalTo: overlay.safeAreaLayoutGuide.trailingAnchor, constant: -PlaybackStatusLight.trailingInset)
             NSLayoutConstraint.activate([
-                dot.topAnchor.constraint(equalTo: overlay.safeAreaLayoutGuide.topAnchor, constant: PlaybackStatusLight.topInset),
-                dot.trailingAnchor.constraint(equalTo: overlay.safeAreaLayoutGuide.trailingAnchor, constant: -PlaybackStatusLight.trailingInset),
+                top, trailing,
                 dot.widthAnchor.constraint(equalToConstant: PlaybackStatusLight.diameter),
                 dot.heightAnchor.constraint(equalTo: dot.widthAnchor)
             ])
             debugStatusDot = dot
+            #if os(tvOS)
+            debugLightTop = top; debugLightTrailing = trailing
+            updateDebugLightPosition(now: ProcessInfo.processInfo.systemUptime)
+            #endif
         }
+        debugStatusDot?.isHidden = !lightMode.shows(debugStats.statusLight)
         if showDetails, debugPanel == nil { installDebugPanel(in: overlay) }
         if debugTimer != nil { return }
         debugSampleTime = ProcessInfo.processInfo.systemUptime
@@ -1487,6 +1557,21 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
         debugTimer = timer
         RunLoop.main.add(timer, forMode: .common)
     }
+
+    #if os(tvOS)
+    private func updateDebugLightPosition(now: Double) {
+        guard let top = debugLightTop, let trailing = debugLightTrailing else { return }
+        let offset = debugLightPlacement.offset(enabled: UserDefaults.standard.bool(forKey: "oledMode"), now: now)
+        let y = PlaybackStatusLight.topInset + offset.y
+        let x = -(PlaybackStatusLight.trailingInset + offset.x)
+        guard top.constant != y || trailing.constant != x else { return }
+        UIView.performWithoutAnimation {
+            top.constant = y
+            trailing.constant = x
+            contentOverlayView?.layoutIfNeeded()
+        }
+    }
+    #endif
 
     private func installDebugPanel(in overlay: UIView) {
         let panel = UIView()
@@ -1521,6 +1606,10 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
         if let dot = debugStatusDot {
             dot.backgroundColor = UIColor(debugStats.statusLight.color)
             dot.accessibilityLabel = debugStats.statusLight.accessibilityLabel
+            dot.isHidden = !PlaybackStatusLightMode.current.shows(debugStats.statusLight)
+            #if os(tvOS)
+            updateDebugLightPosition(now: now)
+            #endif
         }
         guard let label = debugLabel else {
             debugSampleBytes = media.streaming?.source.fetchedBytes ?? 0
@@ -1587,9 +1676,19 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
                 guard let self, self.active else { return }
                 let enabled = !UserDefaults.standard.bool(forKey: "showDebugInfo")
                 UserDefaults.standard.set(enabled, forKey: "showDebugInfo")
-                self.setDebugInfoVisible(enabled)
+                self.updateDebugOverlays()
             }
-            complete([route, subtitleSize, debug])
+            let lightMode = PlaybackStatusLightMode.current
+            let lightChoices = PlaybackStatusLightMode.allCases.map { mode in
+                UIAction(title: mode.rawValue, state: lightMode == mode ? .on : .off) { [weak self] _ in
+                    guard let self, self.active else { return }
+                    PlaybackStatusLightMode.current = mode
+                    self.updateDebugOverlays()
+                }
+            }
+            let light = UIMenu(title: PlaybackStatusLightMode.title, options: [.displayInline, .singleSelection],
+                               children: lightChoices)
+            complete([route, subtitleSize, debug, light])
         }
         menus.append(UIMenu(title: "Settings", image: UIImage(systemName: "gearshape"),
                             identifier: UIMenu.Identifier("boramin.settings"), children: [settings]))
@@ -1683,7 +1782,7 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
                 tracks: tracks,
                 mediaID: media.id,
                 onRouteChanged: { [weak self] in self?.reopenAfterRouteChange() },
-                onDebugChanged: { [weak self] enabled in self?.setDebugInfoVisible(enabled) }
+                onDebugSettingsChanged: { [weak self] in self?.updateDebugOverlays() }
             ))
             host.view.backgroundColor = .clear; host.view.translatesAutoresizingMaskIntoConstraints = false
             host.sizingOptions = .intrinsicContentSize

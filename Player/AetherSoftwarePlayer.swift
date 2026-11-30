@@ -20,6 +20,14 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
     private var stopped = false
     private var completed = false
     #if os(tvOS)
+    @Published private(set) var debugLightOffset = CGPoint.zero
+    private var debugLightPlacement = PlaybackStatusLightPlacement()
+
+    func updateDebugLightPosition(enabled: Bool, now: Double = ProcessInfo.processInfo.systemUptime) {
+        let offset = debugLightPlacement.offset(enabled: enabled, now: now)
+        if debugLightOffset != offset { debugLightOffset = offset }
+    }
+
     let directionalHold = PassthroughSubject<MoveCommandDirection, Never>()
     let directionalTap = PassthroughSubject<MoveCommandDirection, Never>()
     var acceptsDirectionalPress = false
@@ -106,6 +114,9 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastCheckpoint >= 5 { save(); lastCheckpoint = now }
         guard debug || showStatusLight, now - lastSample >= 1 else { return }
+        #if os(tvOS)
+        updateDebugLightPosition(enabled: showStatusLight && UserDefaults.standard.bool(forKey: "oledMode"), now: now)
+        #endif
         let metrics = media.streaming?.source.transferMetrics
         let speed = metrics.map { Double(max(0, $0.fetched - lastBytes)) / max(0.001, now - lastSample) / 1_000_000 } ?? 0
         lastBytes = metrics?.fetched ?? 0; lastSample = now
@@ -149,7 +160,14 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
     @State private var tracksPresented = false
     @ObservedObject private var engine: AetherEngine
     @AppStorage("showDebugInfo") private var showDebug = false
-    @AppStorage(PlaybackStatusLight.preferenceKey) private var showStatusLight = false
+    @AppStorage(PlaybackStatusLightMode.preferenceKey) private var statusLightMode = PlaybackStatusLightMode.legacyDefault
+    private var statusLightOffset: CGPoint {
+        #if os(tvOS)
+        oledMode ? model.debugLightOffset : .zero
+        #else
+        .zero
+        #endif
+    }
     @Environment(\.scenePhase) private var scenePhase
     #if os(tvOS)
     @AppStorage("oledMode") private var oledMode = false
@@ -278,13 +296,13 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         .preferredColorScheme(.dark)
         .ignoresSafeArea()
         .overlay(alignment: .topTrailing) {
-            if showStatusLight {
+            if statusLightMode.shows(model.debugStatusLight) {
                 Circle()
                     .fill(model.debugStatusLight.color)
-                    .overlay { Circle().strokeBorder(.black.opacity(0.65)) }
                     .frame(width: PlaybackStatusLight.diameter, height: PlaybackStatusLight.diameter)
-                    .padding(.top, PlaybackStatusLight.topInset)
-                    .padding(.trailing, PlaybackStatusLight.trailingInset)
+                    .padding(.top, PlaybackStatusLight.topInset + statusLightOffset.y)
+                    .padding(.trailing, PlaybackStatusLight.trailingInset + statusLightOffset.x)
+                    .animation(nil, value: statusLightOffset)
                     .allowsHitTesting(false)
                     .accessibilityLabel(model.debugStatusLight.accessibilityLabel)
             }
@@ -298,7 +316,7 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
             tracks.bind(player: model.backend.player)
             await model.start()
             while !Task.isCancelled {
-                model.tick(debug: showDebug, showStatusLight: showStatusLight, tracks: tracks)
+                model.tick(debug: showDebug, showStatusLight: statusLightMode != .off, tracks: tracks)
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             }
         }
@@ -330,6 +348,9 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         }
         .onDisappear { tracks.stop(); model.stop() }
         #if os(tvOS)
+        .onChange(of: statusLightMode != .off && oledMode, initial: true) { _, enabled in
+            model.updateDebugLightPosition(enabled: enabled)
+        }
         .onAppear {
             playbackFocus = .timeline
         }

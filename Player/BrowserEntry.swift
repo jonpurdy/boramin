@@ -84,7 +84,12 @@ struct BrowserEntry: Identifiable {
     var playbackDetails: String {
         codecs?.listText.map { "\($0) · \(sizeAndDuration)" } ?? sizeAndDuration
     }
-    var playable: Bool { ["mp4", "m4v", "mov", "mkv", "webm", "avi", "ts", "m2ts", "mts", "mpg", "mpeg", "vob", "wmv", "asf", "flv", "ogv", "ogg", "rm", "rmvb", "3gp", "3g2"].contains((name as NSString).pathExtension.lowercased()) }
+    var playable: Bool {
+        ["mp4", "m4v", "mov", "mkv", "webm", "avi", "ts", "m2ts", "mts", "mpg", "mpeg", "vob", "wmv",
+         "asf", "flv", "ogv", "ogg", "rm", "rmvb", "3gp", "3g2",
+         "mp3", "m4a", "flac", "wav", "aac", "opus", "oga", "m4b", "mka"]
+            .contains((name as NSString).pathExtension.lowercased())
+    }
 }
 
 

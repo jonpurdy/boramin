@@ -410,6 +410,19 @@ private final class MacPlaybackHostWindow: NSWindow {
         debug.target = self
         debug.state = UserDefaults.standard.bool(forKey: "showDebugInfo") ? .on : .off
         menu.addItem(debug)
+
+        let light = NSMenuItem(title: PlaybackStatusLightMode.title, action: nil, keyEquivalent: "")
+        let lightChoices = NSMenu(title: PlaybackStatusLightMode.title)
+        let lightMode = PlaybackStatusLightMode.current
+        for mode in PlaybackStatusLightMode.allCases {
+            let item = NSMenuItem(title: mode.rawValue, action: #selector(selectDebugStatusLight(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            item.state = lightMode == mode ? .on : .off
+            lightChoices.addItem(item)
+        }
+        light.submenu = lightChoices
+        menu.addItem(light)
     }
     @objc private func toggleAVPlayerPreference(_ sender: NSMenuItem) {
         guard !stopped else { return }
@@ -428,11 +441,21 @@ private final class MacPlaybackHostWindow: NSWindow {
         sender.state = enabled ? .on : .off
         installDebug()
     }
+    @objc private func selectDebugStatusLight(_ sender: NSMenuItem) {
+        guard !stopped, let value = sender.representedObject as? String,
+              let mode = PlaybackStatusLightMode(rawValue: value) else { return }
+        PlaybackStatusLightMode.current = mode
+        for item in sender.menu?.items ?? [] {
+            item.state = item === sender ? .on : .off
+        }
+        installDebug()
+    }
     private func installDebug() {
         guard !stopped, let overlay = playerView.contentOverlayView else { return }
         let defaults = UserDefaults.standard
         let showDetails = defaults.bool(forKey: "showDebugInfo")
-        let showLight = defaults.bool(forKey: PlaybackStatusLight.preferenceKey)
+        let lightMode = PlaybackStatusLightMode.current
+        let showLight = lightMode != .off
         if showDetails, debugLabel == nil {
             let label = label("")
             debugLabel = label
@@ -446,10 +469,10 @@ private final class MacPlaybackHostWindow: NSWindow {
             dot.translatesAutoresizingMaskIntoConstraints = false
             dot.wantsLayer = true
             dot.layer?.cornerRadius = PlaybackStatusLight.diameter / 2
-            dot.layer?.borderWidth = 1
-            dot.layer?.borderColor = NSColor.black.withAlphaComponent(0.65).cgColor
+            dot.layer?.backgroundColor = NSColor(debugStats.statusLight.color).cgColor
             dot.setAccessibilityElement(true)
             dot.setAccessibilityRole(.image)
+            dot.setAccessibilityLabel(debugStats.statusLight.accessibilityLabel)
             overlay.addSubview(dot)
             NSLayoutConstraint.activate([
                 dot.topAnchor.constraint(equalTo: overlay.topAnchor, constant: PlaybackStatusLight.topInset),
@@ -461,6 +484,7 @@ private final class MacPlaybackHostWindow: NSWindow {
         } else if !showLight {
             debugStatusDot?.removeFromSuperview(); debugStatusDot = nil
         }
+        debugStatusDot?.isHidden = !lightMode.shows(debugStats.statusLight)
         guard showDetails || showLight else {
             timer?.invalidate(); timer = nil
             return
@@ -477,6 +501,7 @@ private final class MacPlaybackHostWindow: NSWindow {
         if let dot = debugStatusDot {
             dot.layer?.backgroundColor = NSColor(debugStats.statusLight.color).cgColor
             dot.setAccessibilityLabel(debugStats.statusLight.accessibilityLabel)
+            dot.isHidden = !PlaybackStatusLightMode.current.shows(debugStats.statusLight)
         }
         let metrics = media.streaming?.source.transferMetrics ?? (fetched: 0, cached: 0, capacity: 0)
         let speed = Double(max(0, metrics.fetched - lastBytes)) / max(0.001, now - lastSampleTime) / 1_000_000

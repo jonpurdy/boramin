@@ -17,7 +17,7 @@ swiftc -module-cache-path build/HostTests/ModuleCache Player/Favorites.swift Tes
 build/HostTests/favorites
 swiftc -module-cache-path build/HostTests/ModuleCache Player/ConnectionPreferences.swift Tests/ConnectionPreferencesTests.swift -o build/HostTests/connections
 build/HostTests/connections
-swiftc -module-cache-path build/HostTests/ModuleCache -parse-as-library Player/ConnectionPreferences.swift Player/Favorites.swift Player/PlaybackPositions.swift Shared/ICloudSync.swift Tests/CloudSyncSchedulingTests.swift -o build/HostTests/cloud-scheduling
+swiftc -module-cache-path build/HostTests/ModuleCache -parse-as-library Player/ConnectionPreferences.swift Player/Favorites.swift Player/PlaybackPositions.swift Shared/ICloudSync.swift Shared/ICloudSyncWorker.swift Tests/CloudSyncSchedulingTests.swift -o build/HostTests/cloud-scheduling
 build/HostTests/cloud-scheduling
 ```
 
@@ -56,7 +56,7 @@ python3 tools/run_tests.py
 sh tools/test_macos_playback.sh
 ```
 
-`run_tests.py` runs the focused host suites (including route prediction and local metadata cache invalidation/eviction), C demux/audio/range-IO/keyframe checks, compressed VP9 identity and PCM comparison, confirmed hardware VP9 decoding in WebM and MKV, and H.264/HEVC configuration/B-frame checks. It requires Homebrew FFmpeg and the adjacent `atv vp9-av1 testing` fixtures (`fixtures/middle.webm`, `fixtures/ready/sample.ivf`, and the VP9 HDR fixture MKV). Keychain and compiler plugins need normal host access.
+`run_tests.py` runs the focused host suites (including route prediction and batched metadata cache writes, invalidation, and eviction), C demux/audio/range-IO/keyframe checks, compressed VP9 identity and PCM comparison, confirmed hardware VP9 decoding in WebM and MKV, and H.264/HEVC configuration/B-frame checks. It requires Homebrew FFmpeg and the adjacent `atv vp9-av1 testing` fixtures (`fixtures/middle.webm`, `fixtures/ready/sample.ivf`, and the VP9 HDR fixture MKV). Keychain and compiler plugins need normal host access.
 
 `test_macos_playback.sh` creates disposable native-track MP4 and H.264 MKV fixtures, then checks the actual Mac window adapter: rendered video, native MP4 audio/subtitle groups, seeks, pause/resume, consecutive windows, teardown, and completion dismissal. Its MKV fixture exercises the original demux/sample-buffer adapter directly, not automatic AetherEngine routing; use the engine probes for that coverage.
 
@@ -154,7 +154,7 @@ ffmpeg -v error -f lavfi -i 'testsrc2=size=64x48:rate=2:duration=300' \
 
 Physical Siri Remote timing and hardware decoding still require Apple TV testing.
 
-Embedded thumbnail regression checks: `python3 tools/test_thumbnails.py` (also included in `tools/run_tests.py`). These generate temporary synthetic PNG/MKV/MP4 fixtures and verify exact embedded bytes, cover selection, cancellation/output/read bounds, downsampling with alpha, local persistence, file invalidation, purge recovery, negative caching, eviction, legacy Top Shelf snapshots and local artwork filename validation. They do not access remote media or exercise visible UI rendering.
+Embedded thumbnail regression checks: `python3 tools/test_thumbnails.py` (also included in `tools/run_tests.py`). These generate temporary synthetic PNG/MKV/MP4 fixtures and verify exact embedded bytes, cover selection, cancellation/output/read bounds, downsampling with alpha, local persistence, file invalidation, startup orphan cleanup, replacement byte counts, pending save/clear ordering, purge recovery, negative caching, eviction, legacy Top Shelf snapshots, local artwork filename validation, published PNG reuse after relaunch, and recovery of missing published artwork. They do not access remote media or exercise visible UI rendering.
 
 To repeat artwork extraction against a built private framework, add `--framework-dir build/Thumbnails/Build/Products/Debug/BoraMin.app/Contents/Frameworks` to `tools/test_thumbnails.py`.
 

@@ -6,6 +6,10 @@ The remaining document preserves the original design proposal and cross-platform
 
 The apps use one configured CloudKit container across tvOS, iOS/iPadOS, and macOS. Store each user's records in their private database and a custom record zone. Keep local persistence so browsing, playback, and password retrieval work without an internet connection. Use CKSyncEngine to synchronize the local changes and apply remote changes. No BoraMin account or custom server is needed.
 
+Playback checkpoints still request an immediate sync. CloudKit progress events and acknowledgements of the current local checkpoint do not refresh browser lists. A batch that changes the local library updates the browser once, including when sync repairs a previously interrupted change.
+
+Playback-history writes identify the changed bookmark and any evictions. Sync captures the position and its video record together. A serial worker builds and compares snapshots, prepares incoming preference changes, encodes CloudKit records, and writes the local outbox and state file. The app checks for intervening edits before committing a prepared change. Startup reconciles the whole library, and sync replays cached records when recovering a restored cache or an interrupted apply.
+
 ## Multiple connections (October 26, 2026)
 
 The current UI stores multiple named connections, with server address, account, domain, optional share, and Keychain password. The main-screen Connections list opens saved servers, provides Edit Connection in the context menu, and adds connections with an empty form. Connections is no longer duplicated in Settings. Saving does not connect; SMB sessions open on demand and previous sessions close when switching within a browser. There is no polling of every saved server. A failed server/share remains saved and can be retried or edited independently.

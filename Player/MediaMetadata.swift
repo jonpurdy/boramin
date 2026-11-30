@@ -60,12 +60,23 @@ struct MediaCodecs: Codable, Equatable {
         var modified: Double
         var stored: Double
     }
-    private let defaults: UserDefaults
+    private actor Persistence {
+        let defaults: UserDefaults
+        init(defaults: UserDefaults) { self.defaults = defaults }
+
+        func write(_ records: [String: Record], forKey key: String) {
+            if let data = try? JSONEncoder().encode(records) { defaults.set(data, forKey: key) }
+        }
+    }
+    private let persistence: Persistence
+    private var persistenceTask: Task<Void, Never>?
+    private var needsPersistence = false
     private let limit: Int
     private let storageKey = "mediaMetadata.v1"
     @Published private var records: [String: Record]
     init(defaults: UserDefaults = .standard, limit: Int = 1000) {
-        self.defaults = defaults; self.limit = max(1, limit)
+        self.persistence = Persistence(defaults: defaults)
+        self.limit = max(1, limit)
         records = defaults.data(forKey: storageKey).flatMap { try? JSONDecoder().decode([String: Record].self, from: $0) } ?? [:]
     }
     nonisolated static func key(server: URL, connectionID: String?, share: String, path: String, size: Int64) -> String {
@@ -85,6 +96,20 @@ struct MediaCodecs: Codable, Equatable {
         if records.count > limit {
             for key in records.keys.sorted(by: { records[$0]!.stored > records[$1]!.stored }).dropFirst(limit) { records.removeValue(forKey: key) }
         }
-        if let data = try? JSONEncoder().encode(records) { defaults.set(data, forKey: storageKey) }
+        needsPersistence = true
+        guard persistenceTask == nil else { return }
+        persistenceTask = Task {
+            // A fixed window also makes progress while probes arrive continuously.
+            while needsPersistence {
+                try? await Task.sleep(for: .milliseconds(250))
+                needsPersistence = false
+                await persistence.write(records, forKey: storageKey)
+            }
+            persistenceTask = nil
+        }
+    }
+
+    func flush() async {
+        await persistenceTask?.value
     }
 }

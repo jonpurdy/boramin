@@ -37,7 +37,7 @@ struct SavedTrackSelection: Codable, Equatable {
 
 typealias SavedSubtitleSelection = SavedTrackSelection
 
-struct PlaybackProgress {
+struct PlaybackProgress: Equatable {
     let seconds: Double
     let duration: Double
     var prefix: String {
@@ -50,6 +50,11 @@ struct PlaybackProgress {
 /// Small, local bookmarks; all read/modify/write operations run on the main actor.
 @MainActor final class PlaybackPositions {
     static let shared = PlaybackPositions()
+    static let didChange = Notification.Name("BoraMinPlaybackHistoryChanged")
+    static let changedKeys = "playbackKeys"
+    private func notifyChanges(_ keys: Set<String>) {
+        NotificationCenter.default.post(name: Self.didChange, object: defaults, userInfo: [Self.changedKeys: keys])
+    }
     private let defaults: UserDefaults
     private let storageKey = "playbackPositions.v1"
     private let limit = 500
@@ -62,14 +67,22 @@ struct PlaybackProgress {
         // Identify the original SMB file, not the per-play loopback URL. No
         // credentials are included in the bookmark identity. Display/reopen metadata
         // is stored separately, without passwords.
+        let components: [String]
         if server.scheme != "smb" {
-            let components = ["http.v1", server.absoluteString, path, String(size)]
-            return SHA256.hash(data: Data(components.joined(separator: "\0").utf8)).map { String(format: "%02x", $0) }.joined()
-        }
-        let components = [server.host?.lowercased() ?? "", String(server.port ?? 445),
+            components = ["http.v1", server.absoluteString, path, String(size)]
+        } else {
+            components = [server.host?.lowercased() ?? "", String(server.port ?? 445),
                           share.lowercased(), path, String(size)]
-        return SHA256.hash(data: Data(components.joined(separator: "\0").utf8))
-            .map { String(format: "%02x", $0) }.joined()
+        }
+        let digest = SHA256.hash(data: Data(components.joined(separator: "\0").utf8))
+        let digits: [UInt8] = Array("0123456789abcdef".utf8)
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(SHA256.Digest.byteCount * 2)
+        for byte in digest {
+            bytes.append(digits[Int(byte >> 4)])
+            bytes.append(digits[Int(byte & 0x0f)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     func position(for key: String, duration: Double) -> Double? {
@@ -78,15 +91,15 @@ struct PlaybackProgress {
     }
 
     func progress(for key: String) -> PlaybackProgress? {
-        decode(defaults.dictionary(forKey: storageKey)?[key] as? [String: Double])
+        Self.decodeProgress(defaults.dictionary(forKey: storageKey)?[key] as? [String: Double])
     }
 
     func allProgress() -> [String: PlaybackProgress] {
         let records = defaults.dictionary(forKey: storageKey) as? [String: [String: Double]] ?? [:]
-        return records.compactMapValues { decode($0) }
+        return records.compactMapValues { Self.decodeProgress($0) }
     }
 
-    private func decode(_ record: [String: Double]?) -> PlaybackProgress? {
+    nonisolated static func decodeProgress(_ record: [String: Double]?) -> PlaybackProgress? {
         guard let record,
               let seconds = record["seconds"], let duration = record["duration"],
               seconds.isFinite, duration.isFinite, seconds > 0, seconds < duration,
@@ -115,9 +128,10 @@ struct PlaybackProgress {
             return
         }
         records[key] = ["seconds": seconds, "duration": duration, "updated": Date().timeIntervalSince1970]
+        var changedKeys: Set = [key]
         if records.count > limit {
             let oldest = records.keys.sorted { (records[$0]?["updated"] ?? 0) < (records[$1]?["updated"] ?? 0) }
-            for key in oldest.prefix(records.count - limit) { records.removeValue(forKey: key) }
+            for key in oldest.prefix(records.count - limit) { records.removeValue(forKey: key); changedKeys.insert(key) }
         }
         defaults.set(records, forKey: storageKey)
         applyCompletion(nil, for: key)
@@ -127,11 +141,14 @@ struct PlaybackProgress {
         if let encodedAudio { audioTracks[key] = encodedAudio }
         defaults.set(audioTracks.filter { records[$0.key] != nil }, forKey: Self.audioStorageKey)
         if resets.removeValue(forKey:key) != nil { defaults.set(resets,forKey:"playbackResets.v1") }
+        notifyChanges(changedKeys)
     }
 
     func complete(_ key: String, duration: Double, subtitle: SavedSubtitleSelection?, audio: SavedTrackSelection?) {
         guard !CommandLine.arguments.contains("--no-playback-history") else { return }
-        let file = allFiles()[key] ?? completions()[key].flatMap(PlaybackFile.init(fields:))
+        let fields = defaults.dictionary(forKey: "playbackFiles.v1")?[key] as? [String: String]
+        let remembered = fields.flatMap(PlaybackFile.init(fields:))
+        let file = remembered?.key == key ? remembered : completions()[key].flatMap(PlaybackFile.init(fields:))
         complete(key, file: file, duration: duration, subtitle: subtitle, audio: audio)
     }
 
@@ -162,15 +179,19 @@ struct PlaybackProgress {
     func applyCompletion(_ fields: [String: String]?, for key: String, updated: Double = 0) {
         var records = completions()
         let previous = records[key]
-        if var fields, let file = PlaybackFile(fields: fields), file.key == key, updated.isFinite {
-            fields["key"] = key
-            fields["completedAt"] = String(updated)
-            fields.removeValue(forKey: "seconds")
-            records[key] = fields
-        } else {
-            records.removeValue(forKey: key)
+        records[key] = Self.completionFields(fields, for: key, updated: updated)
+        if records[key] != previous {
+            defaults.set(records, forKey: "playbackCompletions.v1")
+            notifyChanges([key])
         }
-        if records[key] != previous { defaults.set(records, forKey: "playbackCompletions.v1") }
+    }
+
+    nonisolated static func completionFields(_ fields: [String: String]?, for key: String, updated: Double) -> [String: String]? {
+        guard var fields, let file = PlaybackFile(fields: fields), file.key == key, updated.isFinite else { return nil }
+        fields["key"] = key
+        fields["completedAt"] = String(updated)
+        fields.removeValue(forKey: "seconds")
+        return fields
     }
 
     func clear(_ key: String) {
@@ -184,10 +205,12 @@ struct PlaybackProgress {
         applySyncedAudio(nil, for: key)
         var resets=defaults.dictionary(forKey:"playbackResets.v1") as? [String:Double] ?? [:]
         resets[key]=Date().timeIntervalSince1970
+        var changedKeys: Set = [key]
         if resets.count>500 {
-            for key in resets.keys.sorted(by:{ resets[$0]! > resets[$1]! }).dropFirst(500) { resets.removeValue(forKey:key) }
+            for key in resets.keys.sorted(by:{ resets[$0]! > resets[$1]! }).dropFirst(500) { resets.removeValue(forKey:key); changedKeys.insert(key) }
         }
         defaults.set(resets,forKey:"playbackResets.v1")
+        notifyChanges(changedKeys)
     }
     func subtitleSelection(for key: String) -> SavedSubtitleSelection? {
         guard progress(for: key) != nil else { return nil }
@@ -274,7 +297,7 @@ struct PlaybackFile: Codable, Equatable {
     }
 }
 
-struct WatchingVideo: Identifiable {
+struct WatchingVideo: Identifiable, Equatable {
     let id: String
     let file: PlaybackFile?
     let progress: PlaybackProgress
@@ -293,29 +316,33 @@ extension PlaybackPositions {
         guard files[file.key] != file.fields else { return }
         files[file.key] = file.fields
         // Keep metadata bounded alongside the 500 bookmarks, plus the video opening now.
+        var changedKeys: Set = [file.key]
         if files.count > limit + 1 {
             let active = Set(allProgress().keys).union([file.key])
             let unused = files.keys.filter { !active.contains($0) }.sorted()
-            for key in unused.prefix(files.count - limit - 1) { files.removeValue(forKey: key) }
+            for key in unused.prefix(files.count - limit - 1) { files.removeValue(forKey: key); changedKeys.insert(key) }
         }
         defaults.set(files, forKey: "playbackFiles.v1")
+        notifyChanges(changedKeys)
     }
     func forgetFile(_ key: String) {
         var files = defaults.dictionary(forKey: "playbackFiles.v1") ?? [:]
         guard files.removeValue(forKey: key) != nil else { return }
         defaults.set(files, forKey: "playbackFiles.v1")
+        notifyChanges([key])
     }
     func watching() -> [WatchingVideo] {
         let files = allFiles()
         let records = defaults.dictionary(forKey: storageKey) as? [String: [String: Double]] ?? [:]
-        return allProgress().map { key, progress in
-            let updated = records[key]?["updated"] ?? 0
+        return records.compactMap { key, record -> WatchingVideo? in
+            guard let progress = Self.decodeProgress(record) else { return nil }
+            let updated = record["updated"] ?? 0
             return WatchingVideo(id: key, file: files[key], progress: progress, lastSaved: updated.isFinite ? updated : 0)
         }.sorted { $0.lastSaved == $1.lastSaved ? $0.id < $1.id : $0.lastSaved > $1.lastSaved }
     }
 }
 
-struct RecentlyWatchedVideo: Identifiable {
+struct RecentlyWatchedVideo: Identifiable, Equatable {
     let file: PlaybackFile
     let duration: Double?
     let completedAt: Date

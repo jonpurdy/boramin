@@ -75,6 +75,7 @@ struct SavedConnection: Identifiable, Equatable, Hashable {
 
 @MainActor final class ConnectionPreferences: ObservableObject {
     static let shared = ConnectionPreferences()
+    static let didChange = Notification.Name("BoraMinConnectionProfilesChanged")
     private let defaults: UserDefaults
     private let service: String
     @Published private(set) var connections: [SavedConnection] = []
@@ -86,7 +87,7 @@ struct SavedConnection: Identifiable, Equatable, Hashable {
         migrateLegacyConnection()
         reload()
         migrateLegacyPasswords()
-        observer = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: defaults, queue: .main) { [weak self] _ in
+        observer = NotificationCenter.default.addObserver(forName: Self.didChange, object: defaults, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.reload() }
         }
     }
@@ -234,6 +235,7 @@ struct SavedConnection: Identifiable, Equatable, Hashable {
         profiles[key] = fields
         defaults.set(profiles, forKey: "serverProfiles.v1")
         reload()
+        NotificationCenter.default.post(name: Self.didChange, object: defaults)
         if select || defaults.string(forKey: "selectedConnectionID") == key || connections.count == 1,
            let connection = connection(id: key) { self.select(connection) }
     }
@@ -243,6 +245,7 @@ struct SavedConnection: Identifiable, Equatable, Hashable {
         SecItemDelete(credentialQuery(connectionID: id) as CFDictionary)
         defaults.set(profiles, forKey: "serverProfiles.v1")
         reload()
+        NotificationCenter.default.post(name: Self.didChange, object: defaults)
         // Preserve other connections, favorites and history.
         // Clear legacy selection fields so deleting the last profile cannot restore it.
         if connections.isEmpty {
@@ -259,6 +262,7 @@ struct SavedConnection: Identifiable, Equatable, Hashable {
         profiles[id] = value
         if profiles != defaults.dictionary(forKey: "serverProfiles.v1") as? [String: [String: String]] {
             defaults.set(profiles, forKey: "serverProfiles.v1")
+            NotificationCenter.default.post(name: Self.didChange, object: defaults)
         }
     }
     func reload() {
@@ -268,7 +272,9 @@ struct SavedConnection: Identifiable, Equatable, Hashable {
             return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
         }
         if connections != saved { connections = saved }
-        associateLegacyLocations()
+        if associateLegacyLocations() {
+            NotificationCenter.default.post(name: Self.didChange, object: defaults)
+        }
     }
     private func migrateLegacyConnection() {
         guard !defaults.bool(forKey: "multipleConnectionsMigrated.v1") else { return }
@@ -286,7 +292,8 @@ struct SavedConnection: Identifiable, Equatable, Hashable {
             if defaults.string(forKey: "selectedConnectionID") == nil { defaults.set(key, forKey: "selectedConnectionID") }
         }
     }
-    private func associateLegacyLocations() {
+    private func associateLegacyLocations() -> Bool {
+        var migratedFavorites = false
         // Attach IDs without changing existing favorite/Watching identities or timestamps.
         if let data = defaults.data(forKey: "favoriteLocations.v1"),
            var favorites = (try? JSONSerialization.jsonObject(with: data)) as? [[String: String]] {
@@ -299,7 +306,10 @@ struct SavedConnection: Identifiable, Equatable, Hashable {
                     changed = true
                 }
             }
-            if changed, let data = try? JSONSerialization.data(withJSONObject: favorites) { defaults.set(data, forKey: "favoriteLocations.v1") }
+            if changed, let data = try? JSONSerialization.data(withJSONObject: favorites) {
+                defaults.set(data, forKey: "favoriteLocations.v1")
+                migratedFavorites = true
+            }
         }
         var files = defaults.dictionary(forKey: "playbackFiles.v1") as? [String: [String: String]] ?? [:]
         var changed = false
@@ -310,5 +320,6 @@ struct SavedConnection: Identifiable, Equatable, Hashable {
             }
         }
         if changed { defaults.set(files, forKey: "playbackFiles.v1") }
+        return migratedFavorites || changed
     }
 }

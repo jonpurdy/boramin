@@ -91,9 +91,8 @@ struct BrowserScreen: View {
     }
 
     private enum FolderScrollAnchor { case heading }
-    private enum HeaderPosition: String { case left, center }
     private enum SettingsDestination: Hashable {
-        case developer, navigationStyle, homeScreen, listSort, oledDimming, subtitleSize, headerPosition, testPatterns, licences
+        case developer, navigationStyle, homeScreen, listSort, oledDimming, subtitleSize, testPatterns, statusLight, feedback, licences
     }
     private enum SettingsHelp: Hashable {
         case iCloud, oledMode, filenameExpansion, scaleAllText
@@ -121,7 +120,7 @@ struct BrowserScreen: View {
     @AppStorage("displayAllFiles") private var displayAllFiles = false
     @AppStorage("showVideoThumbnails") private var showVideoThumbnails = false
     @AppStorage("showDebugInfo") private var showDebugInfo = false
-    @AppStorage(PlaybackStatusLight.preferenceKey) private var showDebugStatusLight = false
+    @AppStorage(PlaybackStatusLightMode.preferenceKey) private var statusLightMode = PlaybackStatusLightMode.legacyDefault
     #if os(tvOS)
     @AppStorage(FolderSortOrder.key) private var folderSortOrder = FolderSortOrder.filenameAscending
     @AppStorage("expandFilenameImmediately") private var expandFilenameImmediately = false
@@ -131,7 +130,6 @@ struct BrowserScreen: View {
     @AppStorage("tvHomeScreenStyle") private var savedHomeScreenStyle = HomeScreenStyle.old
     @AppStorage(MetadataProbeService.throttleBackgroundTasksKey)
     private var throttleBackgroundTasks = MetadataProbeService.throttleBackgroundTasksDefault
-    @AppStorage("folderHeaderPosition") private var headerPosition = HeaderPosition.left
     @AppStorage(OLEDDimming.key) private var oledDimming = OLEDDimming.defaultValue
     #endif
     @Environment(\.scenePhase) private var scenePhase
@@ -199,6 +197,13 @@ struct BrowserScreen: View {
     }
 
     #endif
+    private func refreshWatchingHistory() {
+        let updatedWatching = PlaybackPositions.shared.watching()
+        let updatedRecentlyWatched = PlaybackPositions.shared.recentlyWatched()
+        if watching != updatedWatching { watching = updatedWatching }
+        if recentlyWatched != updatedRecentlyWatched { recentlyWatched = updatedRecentlyWatched }
+    }
+
     private var browsingBusy: Bool { filesBrowser.busy || favoriteBrowser.busy || watchingBrowser.busy }
     private var isPlaying: Bool { filesBrowser.playing != nil || favoriteBrowser.playing != nil || watchingBrowser.playing != nil }
     #if os(tvOS)
@@ -261,28 +266,18 @@ struct BrowserScreen: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for:ICloudSync.dataChanged)) { _ in
+            filesBrowser.reloadSelectedConnection()
+            favoriteBrowser.reloadSelectedConnection()
+        }
+        .onReceive(ICloudSync.browserChanges) { _ in
             favorites.reload()
-            watching = PlaybackPositions.shared.watching()
-            recentlyWatched = PlaybackPositions.shared.recentlyWatched()
+            refreshWatchingHistory()
             #if os(tvOS)
             TopShelfPublisher.refresh()
             #endif
-            filesBrowser.reloadSelectedConnection()
-            favoriteBrowser.reloadSelectedConnection()
             filesBrowser.refreshProgress()
             favoriteBrowser.refreshProgress()
         }
-            .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: UserDefaults.standard)
-                .debounce(for: .milliseconds(100), scheduler: RunLoop.main)) { _ in
-                    favorites.reload()
-                    watching = PlaybackPositions.shared.watching()
-                    recentlyWatched = PlaybackPositions.shared.recentlyWatched()
-                    #if os(tvOS)
-                    TopShelfPublisher.refresh()
-                    #endif
-                    filesBrowser.refreshProgress()
-                    favoriteBrowser.refreshProgress()
-                }
             .sheet(item: $speedTestEntry) { RemoteSpeedTestSheet(browser: browser, entry: $0) }
             .alert("Delete File?", isPresented: Binding(get: { fileToDelete != nil }, set: { if !$0 { fileToDelete = nil } }), presenting: fileToDelete) { entry in
                 Button("Delete", role: .destructive) { browser.deleteFile(entry); fileToDelete = nil }
@@ -499,8 +494,30 @@ struct BrowserScreen: View {
             settingsChoices(SubtitleAppearance.sizeSettingTitle) {
                 SubtitleSizePicker(showsManualCheckmark: false)
             }
-        case .headerPosition: headerPositionSettings
         case .testPatterns: testPatternSettings
+        case .statusLight:
+            settingsChoices(PlaybackStatusLightMode.title) {
+                ForEach(PlaybackStatusLightMode.allCases, id: \.self) { mode in
+                    Button {
+                        statusLightMode = mode
+                        if settingsPath.last == .statusLight { settingsPath.removeLast() }
+                    } label: {
+                        HStack {
+                            Text(mode.rawValue)
+                            Spacer()
+                            if statusLightMode == mode {
+                                Image(systemName: "checkmark").accessibilityHidden(true)
+                            }
+                        }
+                    }
+                    .accessibilityAddTraits(statusLightMode == mode ? .isSelected : [])
+                }
+            }
+        case .feedback:
+            FeedbackView()
+                .contentMargins(.leading, settingsFocusInset, for: .scrollContent)
+                .font(listPrimaryFont ?? .body)
+                .background(Color.browserBackground.ignoresSafeArea())
         case .licences: LicencesView()
         }
     }
@@ -859,7 +876,7 @@ struct BrowserScreen: View {
             }
             Section {
                 Toggle("Show Debug Info", isOn: $showDebugInfo)
-                Toggle("Debug Status Light", isOn: $showDebugStatusLight)
+                PlaybackStatusLightPicker(selection: $statusLightMode)
                 NavigationLink("Developer") {
                     List {
                         AVPlayerPreferenceToggle()
@@ -871,6 +888,7 @@ struct BrowserScreen: View {
                 }
             }
             Section {
+                NavigationLink("Send Feedback") { FeedbackView() }
                 NavigationLink("Licences") { LicencesView() }
             } footer: {
                 SettingsVersionFooter()
@@ -930,14 +948,14 @@ struct BrowserScreen: View {
             Section {
                 Toggle("Show Debug Info", isOn: $showDebugInfo)
                     .toggleStyle(.switch)
-                Toggle("Debug Status Light", isOn: $showDebugStatusLight)
-                    .toggleStyle(.switch)
+                settingsChoiceRow(PlaybackStatusLightMode.title, value: statusLightMode.rawValue, destination: .statusLight)
                 #if os(tvOS)
                 NavigationLink("Developer", value: SettingsDestination.developer)
                 #endif
             }
             Divider().accessibilityHidden(true)
             Section {
+                NavigationLink("Send Feedback", value: SettingsDestination.feedback)
                 NavigationLink("Licences", value: SettingsDestination.licences)
             } footer: {
                 SettingsVersionFooter()
@@ -994,7 +1012,7 @@ struct BrowserScreen: View {
     }
 
     private func folderHeading(for destination: Destination, browser: Browser) -> some View {
-        VStack(alignment: headerPosition == .center ? .center : .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 4) {
             if let breadcrumb = folderBreadcrumb(for: destination, browser: browser) {
                 Text(breadcrumb)
                     .font(.footnote)
@@ -1007,7 +1025,7 @@ struct BrowserScreen: View {
                 .accessibilityAddTraits(.isHeader)
         }
         .lineLimit(navigationStyle == .sidebar ? 1 : nil)
-        .frame(maxWidth: .infinity, alignment: headerPosition == .center ? .center : .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var navigationStyleSettings: some View {
@@ -1051,15 +1069,6 @@ struct BrowserScreen: View {
         }
     }
 
-    private var headerPositionSettings: some View {
-        settingsChoices("Header Position") {
-            Picker("Header Position", selection: $headerPosition) {
-                Text("Left").tag(HeaderPosition.left)
-                Text("Center").tag(HeaderPosition.center)
-            }
-        }
-    }
-
     private var homeScreenSettings: some View {
         settingsChoices("Home Screen") {
             Picker("Home Screen", selection: $savedHomeScreenStyle) {
@@ -1080,8 +1089,6 @@ struct BrowserScreen: View {
                 .disabled(navigationStyle == .noBar)
             Toggle("Throttle Background Tasks", isOn: $throttleBackgroundTasks)
                 .toggleStyle(.switch)
-            settingsChoiceRow("Header Position", value: headerPosition.rawValue.capitalized,
-                              destination: .headerPosition)
             NavigationLink("Test Patterns", value: SettingsDestination.testPatterns)
         }
         .listStyle(.plain)

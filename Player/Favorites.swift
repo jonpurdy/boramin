@@ -50,6 +50,7 @@ struct FavoriteLocation: Codable, Identifiable, Hashable {
 }
 
 @MainActor final class Favorites: ObservableObject {
+    static let didChange = Notification.Name("BoraMinFavoritesChanged")
     @Published private(set) var locations: [FavoriteLocation]
     private let defaults: UserDefaults
     private let storageKey = "favoriteLocations.v1"
@@ -65,13 +66,19 @@ struct FavoriteLocation: Codable, Identifiable, Hashable {
         guard !contains(location) else { return }
         locations.append(location)
         sort()
-        if let data = try? JSONEncoder().encode(locations) { defaults.set(data, forKey: storageKey) }
+        persist()
     }
 
     func remove(_ location: FavoriteLocation) {
         guard contains(location) else { return }
         locations.removeAll { Self.sameLocation($0, location) }
-        if let data = try? JSONEncoder().encode(locations) { defaults.set(data, forKey: storageKey) }
+        persist()
+    }
+
+    private func persist() {
+        guard let data = try? JSONEncoder().encode(locations) else { return }
+        defaults.set(data, forKey: storageKey)
+        NotificationCenter.default.post(name: Self.didChange, object: defaults)
     }
 
     func contains(_ location: FavoriteLocation) -> Bool { locations.contains { Self.sameLocation($0, location) } }

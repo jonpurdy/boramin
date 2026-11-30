@@ -2,10 +2,8 @@ import SwiftUI
 
 private enum TestPattern: String, CaseIterable, Identifiable {
     case gray50 = "50% Gray"
-    case starfield005 = "Starfield 0.05%"
-    case starfield0005 = "Starfield 0.005%"
     case rgbStarfield = "Starfield 0.005% · RGB + White"
-    case accentStarfield = "Starfield 0.005% · White with Colored Accents"
+    case variableAccentStarfield = "Starfield 0.005% · White with Colored Accents · Variable Brightness"
 
     var id: Self { self }
 
@@ -13,14 +11,10 @@ private enum TestPattern: String, CaseIterable, Identifiable {
         switch self {
         case .gray50:
             Color(.sRGB, red: 0.5, green: 0.5, blue: 0.5, opacity: 1)
-        case .starfield005:
-            StarfieldPattern(pixelsPerStar: 2_000)
-        case .starfield0005:
-            StarfieldPattern(pixelsPerStar: 20_000)
         case .rgbStarfield:
-            StarfieldPattern(pixelsPerStar: 20_000, palette: .rgbAndWhite)
-        case .accentStarfield:
-            StarfieldPattern(pixelsPerStar: 20_000, palette: .whiteWithAccents)
+            StarfieldPattern(pixelsPerStar: 20_000, palette: .rgbAndWhite, brightness: 100...100)
+        case .variableAccentStarfield:
+            StarfieldPattern(pixelsPerStar: 20_000, palette: .whiteWithAccents, brightness: 30...100)
         }
     }
 }
@@ -39,6 +33,9 @@ struct TestPatternList: View {
                     selectedPattern = pattern
                 }
             }
+            NavigationLink("Starfield Custom") {
+                CustomStarfieldSettings()
+            }
         }
         .fullScreenCover(item: $selectedPattern) { pattern in
             pattern.display
@@ -52,9 +49,99 @@ struct TestPatternList: View {
     }
 }
 
+private struct CustomStarfieldSettings: View {
+    @State private var pixelsPerStar = 2_000
+    @State private var palette = StarfieldPalette.white
+    @State private var minimumBrightness = 30
+    @State private var maximumBrightness = 100
+    @State private var updateMilliseconds = 125
+    @State private var showingPattern = false
+
+    private var pattern: some View {
+        StarfieldPattern(pixelsPerStar: pixelsPerStar, palette: palette,
+                         brightness: minimumBrightness...maximumBrightness,
+                         updateMilliseconds: updateMilliseconds)
+    }
+
+    var body: some View {
+        HStack(spacing: 48) {
+            List {
+                Text("Starfield Custom")
+                    .font(.title3)
+                    .accessibilityAddTraits(.isHeader)
+                Button("Start") { showingPattern = true }
+                Picker("Density", selection: $pixelsPerStar) {
+                    Text("0.005%").tag(20_000)
+                    Text("0.01%").tag(10_000)
+                    Text("0.05%").tag(2_000)
+                    Text("0.1%").tag(1_000)
+                }
+                Picker("Color Palette", selection: $palette) {
+                    ForEach(StarfieldPalette.allCases, id: \.self) { palette in
+                        Text(palette.rawValue).tag(palette)
+                    }
+                }
+                Picker("Minimum Brightness", selection: $minimumBrightness) {
+                    ForEach(Array(stride(from: 10, through: maximumBrightness, by: 10)), id: \.self) { value in
+                        Text("\(value)%").tag(value)
+                    }
+                }
+                Picker("Maximum Brightness", selection: $maximumBrightness) {
+                    ForEach(Array(stride(from: minimumBrightness, through: 100, by: 10)), id: \.self) { value in
+                        Text("\(value)%").tag(value)
+                    }
+                }
+                Picker("Twinkle Speed", selection: $updateMilliseconds) {
+                    Text("Slow").tag(250)
+                    Text("Normal").tag(125)
+                    Text("Fast").tag(63)
+                }
+            }
+            .listStyle(.plain)
+            .pickerStyle(.navigationLink)
+
+            VStack(alignment: .leading) {
+                Text("Preview")
+                    .font(.headline)
+                Group {
+                    if showingPattern {
+                        Color.black
+                    } else {
+                        pattern
+                    }
+                }
+                .aspectRatio(16.0 / 9, contentMode: .fit)
+                .clipped()
+                .accessibilityHidden(true)
+            }
+            .containerRelativeFrame(.horizontal) { width, _ in width * 0.42 }
+        }
+        .padding(.horizontal, 48)
+        .fullScreenCover(isPresented: $showingPattern) {
+            pattern
+                .ignoresSafeArea()
+                .accessibilityLabel("Starfield Custom")
+                .focusable()
+                .focusEffectDisabled()
+                .onExitCommand { showingPattern = false }
+                .accessibilityAction(.escape) { showingPattern = false }
+        }
+    }
+}
+
 private struct StarfieldPattern: View {
     let pixelsPerStar: Int
     var palette: StarfieldPalette = .white
+    let brightness: ClosedRange<Int>
+    var updateMilliseconds = 125
+
+    private struct RenderConfiguration: Equatable {
+        let pixelSize: CGSize
+        let pixelsPerStar: Int
+        let palette: StarfieldPalette
+        let brightness: ClosedRange<Int>
+        let updateMilliseconds: Int
+    }
 
     @Environment(\.displayScale) private var displayScale
     @State private var image: CGImage?
@@ -63,6 +150,9 @@ private struct StarfieldPattern: View {
         GeometryReader { geometry in
             let pixelSize = CGSize(width: (geometry.size.width * displayScale).rounded(),
                                    height: (geometry.size.height * displayScale).rounded())
+            let configuration = RenderConfiguration(pixelSize: pixelSize, pixelsPerStar: pixelsPerStar,
+                                                    palette: palette, brightness: brightness,
+                                                    updateMilliseconds: updateMilliseconds)
             Color.black.overlay {
                 if let image {
                     Image(decorative: image, scale: displayScale)
@@ -70,29 +160,35 @@ private struct StarfieldPattern: View {
                         .interpolation(.none)
                 }
             }
-            .task(id: pixelSize) {
+            .task(id: configuration) {
+                guard !Task.isCancelled else { return }
                 image = nil
                 guard pixelSize.width > 0, pixelSize.height > 0 else { return }
                 let width = Int(pixelSize.width)
                 let height = Int(pixelSize.height)
                 let clock = ContinuousClock()
+                let frameInterval = Duration.milliseconds(updateMilliseconds)
                 var field = StarfieldPixels(width: width, height: height, pixelsPerStar: pixelsPerStar,
-                                            palette: palette)
+                                            palette: palette, brightness: brightness)
                 do {
-                    while !Task.isCancelled {
+                    while !Task.isCancelled && !field.isFinished {
                         let frameStart = clock.now
                         image = field.makeImage()
-                        try await Task.sleep(for: .milliseconds(125))
-                        if frameStart.duration(to: clock.now) > .milliseconds(250) {
+                        try await Task.sleep(for: frameInterval)
+                        if field.positions.shouldShuffle {
+                            image = nil
+                            try await field.positions.shuffleRemaining()
+                            field.twinkle(replaceAll: true)
+                        } else if frameStart.duration(to: clock.now) > frameInterval * 2 {
                             // Insert a black frame when updates fall behind.
                             image = nil
-                            try await Task.sleep(for: .milliseconds(125))
-                            field = StarfieldPixels(width: width, height: height, pixelsPerStar: pixelsPerStar,
-                                                   palette: palette)
+                            try await Task.sleep(for: frameInterval)
+                            field.twinkle(replaceAll: true)
                         } else {
                             field.twinkle()
                         }
                     }
+                    if !Task.isCancelled { image = nil }
                 } catch {
                     return
                 }
@@ -101,16 +197,19 @@ private struct StarfieldPattern: View {
     }
 }
 
-private enum StarfieldPalette {
-    case white, rgbAndWhite, whiteWithAccents
+private enum StarfieldPalette: String, CaseIterable {
+    case white = "White"
+    case rgbAndWhite = "RGB + White"
+    case whiteWithAccents = "White with Colored Accents"
 
     var bytesPerPixel: Int { self == .white ? 1 : 4 }
 
-    func lightPixel(in bytes: UnsafeMutableRawBufferPointer, at offset: Int) {
+    func lightPixel(in bytes: UnsafeMutableRawBufferPointer, at offset: Int, brightness: ClosedRange<Int>) {
+        let intensity = Double.random(in: Double(brightness.lowerBound)...Double(brightness.upperBound)) / 100
         let color: (UInt8, UInt8, UInt8)
         switch self {
         case .white:
-            bytes[offset] = 255
+            bytes[offset] = UInt8((255 * intensity).rounded())
             return
         case .rgbAndWhite:
             let colors: [(UInt8, UInt8, UInt8)] = [
@@ -126,11 +225,74 @@ private enum StarfieldPalette {
             }
         }
         let (red, green, blue) = color
-        bytes[offset] = red
-        bytes[offset + 1] = green
-        bytes[offset + 2] = blue
-        // Core Graphics skips the fourth byte. Use it to track occupied pixels.
-        bytes[offset + 3] = 255
+        bytes[offset] = UInt8((Double(red) * intensity).rounded())
+        bytes[offset + 1] = UInt8((Double(green) * intensity).rounded())
+        bytes[offset + 2] = UInt8((Double(blue) * intensity).rounded())
+    }
+}
+
+private struct StarfieldPositions {
+    private let pixelCount: Int
+    private var used: [UInt64]
+    private var usedCount = 0
+    private var remaining: ArraySlice<UInt32>?
+
+    init(pixelCount: Int) {
+        self.pixelCount = pixelCount
+        used = Array(repeating: 0, count: (pixelCount + 63) / 64)
+    }
+
+    var shouldShuffle: Bool { remaining == nil && usedCount >= (pixelCount + 1) / 2 }
+    var isExhausted: Bool { remaining?.isEmpty == true }
+
+    mutating func next() -> Int? {
+        if remaining != nil {
+            return remaining?.popFirst().map(Int.init)
+        }
+
+        while true {
+            let position = Int.random(in: 0..<pixelCount)
+            let word = position / 64
+            let mask = UInt64(1) << (position % 64)
+            if used[word] & mask == 0 {
+                used[word] |= mask
+                usedCount += 1
+                return position
+            }
+        }
+    }
+
+    mutating func shuffleRemaining() async throws {
+        let pixelCount = self.pixelCount
+        let used = self.used
+        let capacity = pixelCount - usedCount
+        let shuffle = Task.detached(priority: .userInitiated) {
+            var positions: [UInt32] = []
+            positions.reserveCapacity(capacity)
+            for (word, bits) in used.enumerated() {
+                if word.isMultiple(of: 1024) {
+                    try Task.checkCancellation()
+                }
+                var available = ~bits
+                while available != 0 {
+                    let position = word * 64 + available.trailingZeroBitCount
+                    guard position < pixelCount else { break }
+                    positions.append(UInt32(position))
+                    available &= available - 1
+                }
+            }
+            try Task.checkCancellation()
+            positions.shuffle()
+            return positions
+        }
+        let positions = try await withTaskCancellationHandler {
+            try await shuffle.value
+        } onCancel: {
+            shuffle.cancel()
+        }
+        try Task.checkCancellation()
+        remaining = positions[...]
+        self.used = []
     }
 }
 
@@ -138,48 +300,56 @@ private struct StarfieldPixels {
     let width: Int
     let height: Int
     private let palette: StarfieldPalette
+    private let brightness: ClosedRange<Int>
     private var pixels: Data
-    private var stars: [Int] = []
+    var positions: StarfieldPositions
+    private var stars: [Int?] = []
     private var nextStar = 0
 
-    init(width: Int, height: Int, pixelsPerStar: Int, palette: StarfieldPalette) {
+    var isFinished: Bool {
+        stars.isEmpty || (positions.isExhausted && stars.allSatisfy { $0 == nil })
+    }
+
+    init(width: Int, height: Int, pixelsPerStar: Int,
+         palette: StarfieldPalette, brightness: ClosedRange<Int>) {
         self.width = width
         self.height = height
         self.palette = palette
+        self.brightness = brightness
         let pixelCount = width * height
         let starCount = pixelCount / pixelsPerStar
         let stride = palette.bytesPerPixel
         pixels = Data(count: pixelCount * stride)
+        positions = StarfieldPositions(pixelCount: pixelCount)
         stars.reserveCapacity(starCount)
         pixels.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
             for _ in 0..<starCount {
-                let index = Self.randomDarkPixel(in: bytes, stride: stride)
-                palette.lightPixel(in: bytes, at: index)
+                guard let position = positions.next() else { break }
+                let index = position * stride
                 stars.append(index)
+                palette.lightPixel(in: bytes, at: index, brightness: brightness)
             }
         }
     }
 
-    mutating func twinkle() {
+    mutating func twinkle(replaceAll: Bool = false) {
         guard !stars.isEmpty else { return }
         // Replace every star within 50 updates, including partial batches.
-        let changeCount = (stars.count + 49) / 50
-        var retiringStars: [Int] = []
-        retiringStars.reserveCapacity(changeCount)
+        let changeCount = replaceAll ? stars.count : (stars.count + 49) / 50
         let stride = palette.bytesPerPixel
         pixels.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
             for _ in 0..<changeCount {
-                let replacement = Self.randomDarkPixel(in: bytes, stride: stride)
-                retiringStars.append(stars[nextStar])
-                palette.lightPixel(in: bytes, at: replacement)
+                if let index = stars[nextStar] {
+                    for offset in index..<(index + stride) {
+                        bytes[offset] = 0
+                    }
+                }
+                let replacement = positions.next().map { $0 * stride }
+                if let replacement {
+                    palette.lightPixel(in: bytes, at: replacement, brightness: brightness)
+                }
                 stars[nextStar] = replacement
                 nextStar = (nextStar + 1) % stars.count
-            }
-            // Keep retiring pixels occupied until every replacement has been picked.
-            for index in retiringStars {
-                for offset in index..<(index + stride) {
-                    bytes[offset] = 0
-                }
             }
         }
     }
@@ -195,14 +365,5 @@ private struct StarfieldPixels {
                        bytesPerRow: width * stride, space: colorSpace,
                        bitmapInfo: isGrayscale ? bitmapInfo : bitmapInfo.union(.byteOrder32Big),
                        provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
-    }
-
-    private static func randomDarkPixel(in bytes: UnsafeMutableRawBufferPointer, stride: Int) -> Int {
-        let pixelRange = 0..<(bytes.count / stride)
-        var index = Int.random(in: pixelRange) * stride
-        while bytes[index + stride - 1] != 0 {
-            index = Int.random(in: pixelRange) * stride
-        }
-        return index
     }
 }

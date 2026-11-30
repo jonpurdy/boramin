@@ -10,6 +10,16 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
 @MainActor final class ICloudSync: ObservableObject, CKSyncEngineDelegate {
     static let shared = ICloudSync()
     static let dataChanged = Notification.Name("BoraMinCloudDataChanged")
+    static func localLibraryChanges(in defaults: UserDefaults) -> AnyPublisher<Notification, Never> {
+        Publishers.MergeMany([PlaybackPositions.didChange, Favorites.didChange, ConnectionPreferences.didChange].map {
+            NotificationCenter.default.publisher(for: $0, object: defaults)
+        }).eraseToAnyPublisher()
+    }
+    static let browserChanges = localLibraryChanges(in: .standard)
+        .merge(with: NotificationCenter.default.publisher(for: dataChanged))
+        .debounce(for: .milliseconds(100), scheduler: RunLoop.main)
+        .eraseToAnyPublisher()
+
     struct Value: Codable, Equatable {
         var id: String
         var kind: String
@@ -44,143 +54,101 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
         guard let lastSync else { return message }
         return "\(message) Last synced \(lastSync.formatted(date: .abbreviated, time: .shortened))"
     }
-    private let defaults = UserDefaults.standard
-    private let container = BoraMinIdentity.cloudKitContainer.map { CKContainer(identifier: $0) } ?? CKContainer.default()
+    private let defaults: UserDefaults
+    private let connections: ConnectionPreferences
+    private lazy var container = BoraMinIdentity.cloudKitContainer.map { CKContainer(identifier: $0) } ?? CKContainer.default()
     private let zone = CKRecordZone.ID(zoneName: "BoraMinUserData-v1")
     private var engine: CKSyncEngine?
     private var state = State()
-    private var observed: [String: Snapshot] = [:]
+    private let worker: Worker
+    private var captureTask: Task<Void, Never>?
+    private var captureSequence = 0
+    private var writeSequence = 0
+    private var localEditRevision = 0
+    private var playbackKeys: Set<String> = []
+    private var fullCaptureNeeded = false
+    private var repairNeeded = false
     private var observer: AnyCancellable?
     private var playbackObserver: NSObjectProtocol?
     private var file: URL?
     private var scheduled: Task<Void, Never>?
+    private var scheduledDeadline: ContinuousClock.Instant?
     private var running: Task<Void, Never>?
     private var applying = false
+    private var localCaptureNeeded = false
     private var started = false
     private var accountBlocked = false
     private var lastFailure: Error?
     private var storeFailure: Error?
     private var accountID = ""
 
-    init() {
+    init(defaults: UserDefaults = .standard, worker: Worker = Worker(), connections: ConnectionPreferences? = nil) {
+        self.defaults = defaults
+        self.worker = worker
+        self.connections = connections ?? .shared
         enabled = defaults.object(forKey: "syncViaICloud") as? Bool ?? true
         lastSync = defaults.object(forKey: "cloudLastSync") as? Date
         accountID = defaults.string(forKey: "cloudOwner.v1") ?? ""
-        if !accountID.isEmpty { loadCache() }
-        if let data = defaults.data(forKey: "cloudOutbox.v1"),
-           let pending = try? JSONDecoder().decode([String: Value].self, from: data) {
-            for (key, stored) in pending where stored.kind != "setting" {
-                let value = Self.normalizedConnection(stored) ?? stored
-                if let existing = state.items[key], newer(existing.value, than: value) { continue }
-                state.items[key] = Item(value: value, systemFields: state.items[key]?.systemFields)
-                state.pending.insert(key)
-            }
-        }
-        ConnectionPreferences.shared.reload()
+        queueRestore(owner: accountID)
+        self.connections.reload()
         capture(initial: true)
-        // A sync applies many records. Capture once after the preference-write burst,
-        // rather than enqueueing one expensive main-actor snapshot per notification.
-        observer = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: defaults)
+        // Keep every changed key when a burst of library writes is coalesced.
+        observer = Self.localLibraryChanges(in: defaults)
+            .filter { [weak self] _ in self?.applying == false }
+            .handleEvents(receiveOutput: { [weak self] change in
+                guard let self else { return }
+                self.localEditRevision += 1
+                self.localCaptureNeeded = true
+                if let keys = change.userInfo?[PlaybackPositions.changedKeys] as? Set<String> {
+                    self.playbackKeys.formUnion(keys)
+                } else {
+                    self.fullCaptureNeeded = true
+                }
+            })
             .debounce(for: .milliseconds(100), scheduler: RunLoop.main)
             .sink { [weak self] _ in
-                _ = Self.engineTask { [weak self] in self?.capture() }
+                _ = Self.engineTask { [weak self] in self?.captureLocalEditsIfNeeded() }
             }
         playbackObserver=NotificationCenter.default.addObserver(forName:Notification.Name("BoraMinPlaybackSync"),object:nil,queue:.main) { [weak self] _ in
-            Task { @MainActor in self?.capture(); self?.schedule(delay:0,urgent:true) }
+            Task { @MainActor in self?.captureLocalEditsIfNeeded(); self?.schedule(delay:0,urgent:true) }
         }
         if !enabled { status = "Off — saved on this device" }
     }
     nonisolated private static func hash(_ text: String) -> String {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
-    private func id(_ kind: String, _ key: String) -> String { Self.hash(kind + ":" + key) }
+    nonisolated static func id(_ kind: String, _ key: String) -> String { Self.hash(kind + ":" + key) }
     private func recordID(_ key: String) -> CKRecord.ID { CKRecord.ID(recordName: key, zoneID: zone) }
-    private func loadCache() {
-        let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("BoraMinCloud/\(accountID)", isDirectory: true)
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            file = directory.appendingPathComponent("state.json")
-            if let file, let data = try? Data(contentsOf: file),
-               let cached = try? JSONDecoder().decode(State.self, from: data) {
-                state = cached
-                let retiredSettings = state.items.compactMap { key, item in
-                    item.value.kind == "setting" ? key : nil
-                }
-                for key in retiredSettings {
-                    state.items.removeValue(forKey: key)
-                    state.pending.remove(key)
-                }
-                for key in state.items.keys {
-                    if let value = Self.normalizedConnection(state.items[key]!.value) {
-                        state.items[key]?.value = value
-                    }
-                }
+    private func queueRestore(owner: String) {
+        queueCaptureWork { await self.restoreCache(owner: owner) }
+    }
+    private func restoreCache(owner: String) async {
+        let restored = await worker.restore(owner: owner)
+        guard !accountBlocked else { return }
+        file = restored.file
+        // First account discovery can overlap an offline edit. Retain its pending
+        // operation and the server change tag loaded from the account cache.
+        var restoredState = restored.state
+        for key in state.pending {
+            guard var item = state.items[key] else { continue }
+            if let cached = restoredState.items[key] {
+                if Self.newer(cached.value, than: item.value) { continue }
+                item.systemFields = cached.systemFields
             }
-        } catch { storeFailure = error }
+            restoredState.items[key] = item
+            restoredState.pending.insert(key)
+        }
+        localEditRevision += 1
+        state = restoredState
+        repairNeeded = restored.loaded || !state.pending.isEmpty
     }
-    private func persist() throws {
-        // Full CKRecord metadata is a recoverable cache. The small, password-free
-        // outbox survives tvOS cache eviction in preferences, alongside local data.
-        let pending = Dictionary(uniqueKeysWithValues: state.pending.compactMap { key in
-            state.items[key].map { (key, $0.value) }
-        })
-        let outbox = try JSONEncoder().encode(pending)
-        guard outbox.count < 250_000 else { throw SyncError(message: "Too many changes are waiting for iCloud. Sync now to finish saving them.") }
-        defaults.set(outbox, forKey: "cloudOutbox.v1")
-        if let file {
-            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? JSONEncoder().encode(state).write(to: file, options: .atomic)
-        }
-        pendingCount = pending.count
+    private func persist(includeOutbox: Bool = true) async throws {
+        let count = state.pending.count
+        if pendingCount != count { pendingCount = count }
+        writeSequence += 1
+        try await worker.persist(state, file: file, includeOutbox: includeOutbox, sequence: writeSequence)
     }
-    private func snapshots() -> [String: Snapshot] {
-        var result: [String: Snapshot] = [:]
-        // The chosen connection is device-local; each saved connection syncs independently.
-        let profiles = defaults.dictionary(forKey: "serverProfiles.v1") as? [String: [String: String]] ?? [:]
-        for (key, var fields) in profiles {
-            fields["id"] = key
-            let time = fields.removeValue(forKey: "updated").flatMap(Double.init).map(Date.init(timeIntervalSince1970:))
-            result[id("server", key)] = Snapshot(kind: "server", fields: fields, updated: time)
-        }
-        if let data = defaults.data(forKey: "favoriteLocations.v1"),
-           let favorites = try? JSONDecoder().decode([FavoriteLocation].self, from: data) {
-            for favorite in favorites {
-                var fields = ["server":favorite.server,"share":favorite.share,"path":favorite.path]
-                fields["connectionID"] = favorite.connectionID
-                fields["identity"] = favorite.identity
-                result[id("favorite", favorite.id)] = Snapshot(kind: "favorite", fields: fields)
-            }
-        }
-        let bookmarks = defaults.dictionary(forKey:"playbackPositions.v1") as? [String:[String:Double]] ?? [:]
-        let resets = defaults.dictionary(forKey:"playbackResets.v1") as? [String:Double] ?? [:]
-        let audioTracks = defaults.dictionary(forKey: PlaybackPositions.audioStorageKey) as? [String: String] ?? [:]
-        let subtitles = defaults.dictionary(forKey: PlaybackPositions.subtitleStorageKey) as? [String: String] ?? [:]
-        for (key, value) in bookmarks {
-            guard let seconds=value["seconds"], let duration=value["duration"], let updated=value["updated"],
-                  seconds.isFinite, duration.isFinite, updated.isFinite, seconds>0, seconds<duration else { continue }
-            if (resets[key] ?? 0) >= updated { continue }
-            var fields = ["key":key,"seconds":String(seconds),"duration":String(duration)]
-            fields["audio"] = SavedTrackSelection.decode(audioTracks[key])?.encoded
-            fields["subtitle"] = SavedSubtitleSelection.decode(subtitles[key])?.encoded
-            result[id("position",key)] = Snapshot(kind:"position", fields: fields, state:"inProgress", updated:Date(timeIntervalSince1970:updated))
-        }
-        for (key, file) in PlaybackPositions.shared.allFiles() where result[id("position", key)]?.state == "inProgress" {
-            var fields = file.fields
-            fields["key"] = key
-            result[id("video", key)] = Snapshot(kind: "video", fields: fields)
-        }
-        for (key, updated) in resets where updated.isFinite && updated >= (bookmarks[key]?["updated"] ?? 0) {
-            result[id("position",key)] = Snapshot(kind:"position",fields:["key":key],state:"reset",updated:Date(timeIntervalSince1970:updated))
-        }
-        for (key, var fields) in PlaybackPositions(defaults: defaults).completions() {
-            guard let updated = fields.removeValue(forKey: "completedAt").flatMap(Double.init), updated.isFinite,
-                  updated >= (resets[key] ?? 0), updated >= (bookmarks[key]?["updated"] ?? 0) else { continue }
-            result[id("position", key)] = Snapshot(kind: "position", fields: fields, state: "completed",
-                                                   updated: Date(timeIntervalSince1970: updated))
-        }
-        return result
-    }
+
     static func serverURL(_ address: String) -> URL? { ConnectionPreferences.connectionURL(address) }
     /// A payload may contain an ID copied from another profile during legacy migration.
     /// Trust it only when it owns this immutable record; otherwise recover the legacy ID.
@@ -196,7 +164,7 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
         return result
     }
 
-    private func newer(_ left: Value, than right: Value) -> Bool {
+    nonisolated static func newer(_ left: Value, than right: Value) -> Bool {
         left.updated == right.updated ? left.operation > right.operation : left.updated > right.updated
     }
     nonisolated static func isConnectionMetadataUpgrade(_ snapshot: Snapshot, from cached: Value) -> Bool {
@@ -206,41 +174,60 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
         let added = Set(snapshot.fields.keys).subtracting(cached.fields.keys)
         return !added.isEmpty && added.isSubset(of: ["id", "connectionID", "identity", "type"])
     }
-    private func capture(initial: Bool = false, allowingApply: Bool = false) {
-        guard (!applying || allowingApply), !accountBlocked else { return }
-        let current = snapshots()
-        var urgent = false
-        var changed = false
-        for (key, snapshot) in current where initial || snapshot != observed[key] {
-            var metadataUpgrade = false
-            if let cached = state.items[key]?.value {
-                if cached.kind == snapshot.kind && cached.fields == snapshot.fields && cached.state == snapshot.state,
-                   snapshot.updated == nil || snapshot.updated! <= cached.updated { continue }
-                metadataUpgrade = Self.isConnectionMetadataUpgrade(snapshot, from: cached)
-                if initial && !metadataUpgrade && (snapshot.updated ?? .distantPast) <= cached.updated { continue }
+    private func captureLocalEditsIfNeeded() {
+        guard localCaptureNeeded else { return }
+        capture(keys: fullCaptureNeeded ? nil : playbackKeys)
+    }
+
+    private func capture(initial: Bool = false, keys: Set<String>? = nil, notify: Bool = false) {
+        guard !accountBlocked else { return }
+        localCaptureNeeded = false
+        fullCaptureNeeded = false
+        playbackKeys.removeAll()
+        // Freeze recovery baselines before later user edits. Ordinary checkpoints
+        // read their preferences on the worker and retry an overlapping local write.
+        let baseline = initial ? CaptureInput(defaults, keys: keys) : nil
+        queueCaptureWork { [self] in
+            let input: CaptureInput
+            if let baseline { input = baseline }
+            else {
+                var revision: Int
+                var read: CaptureInput
+                repeat {
+                    revision = localEditRevision
+                    read = await worker.read(keys: keys)
+                } while revision != localEditRevision
+                input = read
             }
-            let value = Value(id:key,kind:snapshot.kind,fields:snapshot.fields,state:snapshot.state,
-                              updated:metadataUpgrade ? Date() : (snapshot.updated ?? (initial ? Date(timeIntervalSince1970:0) : Date())),operation:UUID().uuidString)
-            state.items[key] = Item(value:value,systemFields:state.items[key]?.systemFields)
-            state.pending.insert(key)
-            urgent = urgent || snapshot.kind != "position" || snapshot.state != "inProgress"
-            changed = true
-        }
-        if !initial {
-            for (key, old) in observed where current[key] == nil {
-                if old.kind == "position" && old.state == "reset" { continue }
-                var fields = old.fields
-                if old.kind == "position" { fields.removeValue(forKey: "subtitle"); fields.removeValue(forKey: "audio") }
-                let value = Value(id:key,kind:old.kind,fields:fields,state:old.kind == "position" ? "reset":"deleted",updated:Date(),operation:UUID().uuidString)
-                state.items[key] = Item(value:value,systemFields:state.items[key]?.systemFields)
-                state.pending.insert(key); urgent=true; changed=true
+            let plan = await worker.plan(input, initial: initial, items: state.items)
+            if !accountBlocked {
+                await commit(plan.values, urgent: plan.urgent)
+                if notify && plan.libraryChanged { NotificationCenter.default.post(name: Self.dataChanged, object: nil) }
             }
         }
-        observed = current
-        if changed {
-            do { try persist(); storeFailure=nil }
+    }
+
+    private func queueCaptureWork(_ work: @escaping @MainActor () async -> Void) {
+        let previous = captureTask
+        captureSequence += 1
+        let sequence = captureSequence
+        captureTask = Task {
+            await previous?.value
+            await work()
+            if sequence == captureSequence { captureTask = nil }
+        }
+    }
+
+    private func commit(_ changes: [Value], urgent: Bool) async {
+        if !changes.isEmpty { localEditRevision += 1 }
+        for value in changes {
+            state.items[value.id] = Item(value: value, systemFields: state.items[value.id]?.systemFields)
+            state.pending.insert(value.id)
+        }
+        if !changes.isEmpty {
+            do { try await persist(); storeFailure=nil }
             catch { storeFailure=error; status=error.localizedDescription }
-            if started && enabled { schedule(delay: urgent ? 1 : 45, urgent: urgent) }
+            if started && enabled && running == nil { schedule(delay: urgent ? 1 : 45, urgent: urgent) }
         }
     }
     func setEnabled(_ value: Bool) {
@@ -258,7 +245,9 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
     }
     func schedule(delay: Double = 1, urgent: Bool = false) {
         guard enabled, !accountBlocked else { return }
-        if scheduled != nil && !urgent { return }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(delay))
+        if scheduled != nil, !urgent || (scheduledDeadline.map { $0 <= deadline } ?? false) { return }
+        scheduledDeadline = deadline
         scheduled?.cancel()
         scheduled=Self.engineTask { [weak self] in
             do { try await Task.sleep(for:.seconds(delay)) } catch { return }
@@ -294,7 +283,8 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
         }
         if accountID.isEmpty {
             accountID=owner; defaults.set(owner,forKey:"cloudOwner.v1")
-            loadCache()
+            queueRestore(owner: owner)
+            await drainCaptures()
         }
         _ = try await container.privateCloudDatabase.save(CKRecordZone(zoneID:zone))
         var config=CKSyncEngine.Configuration(database:container.privateCloudDatabase,stateSerialization:state.engine,delegate:self)
@@ -302,7 +292,7 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
         let syncEngine = CKSyncEngine(config)
         // A previous app version may have serialized pending saves for these local preferences.
         syncEngine.state.remove(pendingRecordZoneChanges: ["displayAllFiles", "showDebugInfo"].map {
-            .saveRecord(recordID(id("setting", $0)))
+            .saveRecord(recordID(Self.id("setting", $0)))
         })
         engine = syncEngine
     }
@@ -310,7 +300,7 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
         syncing=true
         defer { syncing=false }
         do {
-            capture()
+            await drainCaptures()
             status="Syncing…"
             try await prepare()
             guard let engine, enabled, !accountBlocked else { return }
@@ -318,26 +308,31 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
             try await engine.fetchChanges()
             guard enabled, !accountBlocked else { return }
             // Cached values also repair local preferences after an interrupted apply.
-            applying=true
-            defer { applying=false }
-            for item in state.items.values { try apply(item.value) }
-            ConnectionPreferences.shared.reload()
-            capture(initial: true, allowingApply: true)
-            observed=snapshots()
-            applying=false
+            if repairNeeded {
+                try await applyRecords([], repair: true)
+                repairNeeded = false
+            }
+            await drainCaptures()
             enqueue(engine)
             for _ in 0..<4 {
                 guard enabled, !accountBlocked else { return }
                 try await engine.sendChanges()
+                await drainCaptures()
                 if let lastFailure { throw lastFailure }
                 if state.pending.isEmpty { break }
                 enqueue(engine)
             }
+            guard enabled, !accountBlocked else { return }
             guard state.pending.isEmpty else { throw SyncError(message:"Changes are queued for the next sync.") }
-            try persist()
+            try await persist()
+            await drainCaptures()
+            guard enabled, !accountBlocked else { return }
+            if !state.pending.isEmpty {
+                schedule(delay: 1, urgent: true)
+                return
+            }
             lastSync=Date(); defaults.set(lastSync,forKey:"cloudLastSync")
             status="Up to date"
-            NotificationCenter.default.post(name:Self.dataChanged,object:nil)
             cloudLog.notice("BORAMIN_ICLOUD synced records=\(self.state.items.count) pending=\(self.pendingCount)")
         } catch {
             lastFailure=error
@@ -349,56 +344,82 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
     private func enqueue(_ engine: CKSyncEngine) {
         engine.state.add(pendingRecordZoneChanges:state.pending.map { .saveRecord(recordID($0)) })
     }
-    private func metadata(_ record: CKRecord) -> Data {
-        let coder=NSKeyedArchiver(requiringSecureCoding:true)
-        record.encodeSystemFields(with:coder); coder.finishEncoding()
-        return coder.encodedData
+    struct Incoming {
+        let value: Value
+        let systemFields: Data
+        let password: String?
     }
-    private func outgoing(_ key: String) throws -> CKRecord? {
-        guard let item=state.items[key] else { return nil }
-        let record: CKRecord
-        if let data=item.systemFields {
-            let coder=try NSKeyedUnarchiver(forReadingFrom:data); coder.requiresSecureCoding=true
-            guard let restored=CKRecord(coder:coder) else { throw SyncError(message:"Could not load iCloud record metadata.") }
-            coder.finishDecoding(); record=restored
-        } else { record=CKRecord(recordType:"BoraMinUserData",recordID:recordID(key)) }
-        guard let value = Self.normalizedConnection(item.value) else { throw SyncError(message: "A connection’s iCloud identity could not be verified.") }
-        record.encryptedValues["payload"]=try JSONEncoder().encode(value) as NSData
-        if value.kind == "server" {
-            if value.state == "deleted" {
-                record.encryptedValues["password"] = nil
-            } else if let connectionID = value.fields["id"],
-               let password = ConnectionPreferences.shared.password(connectionID: connectionID) {
-                record.encryptedValues["password"] = password as NSString
-            }
-        }
-        return record
+
+    private func outgoing(_ key: String) async throws -> CKRecord? {
+        guard let item = state.items[key] else { return nil }
+        let password = item.value.kind == "server" && item.value.state != "deleted"
+            ? connections.password(connectionID: item.value.fields["id"]) : nil
+        return try await worker.outgoing(item, id: recordID(key), password: password)
     }
-    private func merge(_ record: CKRecord) throws {
-        guard record.recordType == "BoraMinUserData", let data=record.encryptedValues["payload"] as? Data else { throw SyncError(message:"An iCloud record could not be decrypted.") }
-        let decoded=try JSONDecoder().decode(Value.self,from:data)
-        guard decoded.id == record.recordID.recordName else { throw SyncError(message:"Invalid iCloud record identity.") }
-        guard decoded.kind != "setting" else { return }
-        guard let remote = Self.normalizedConnection(decoded) else { throw SyncError(message: "A connection’s iCloud identity could not be verified.") }
-        if let local=state.items[remote.id], state.pending.contains(remote.id), newer(local.value,than:remote) {
-            state.items[remote.id]?.systemFields=metadata(record)
-        } else {
-            if remote.kind == "server", remote.state != "deleted",
-               let connectionID = remote.fields["id"], let password = record.encryptedValues["password"] as? String {
-                try ConnectionPreferences.shared.storePassword(connectionID: connectionID, password: password)
-            }
-            state.items[remote.id]=Item(value:remote,systemFields:metadata(record))
-            state.pending.remove(remote.id)
-            try apply(remote)
+    enum MergeAction { case keepLocal, acknowledge, apply }
+    nonisolated static func mergeAction(local: Value?, pending: Bool, remote: Value, acknowledging: Bool) -> MergeAction {
+        if let local, pending, newer(local, than: remote) { return .keepLocal }
+        if acknowledging, local == remote { return .acknowledge }
+        return .apply
+    }
+
+    nonisolated static func libraryChanged(from before: [String: Snapshot], to after: [String: Snapshot]) -> Bool {
+        // A reset without a visible position is bookkeeping. A reset that replaces
+        // an in-progress or completed position removes a row or its watched badge.
+        for (key, value) in before where value.state != "reset" && after[key] != value { return true }
+        return after.contains { key, value in value.state != "reset" && before[key] != value }
+    }
+
+    enum RecordChange {
+        case received(Incoming, acknowledgement: Bool)
+        case deleted(String)
+    }
+
+    func drainCaptures() async {
+        captureLocalEditsIfNeeded()
+        while let task = captureTask {
+            await task.value
+            captureLocalEditsIfNeeded()
         }
     }
-    private func apply(_ stored: Value) throws {
-        guard let value = Self.normalizedConnection(stored) else { throw SyncError(message: "A connection’s iCloud identity could not be verified.") }
-        let f=value.fields
+
+    // Prepare against a consistent revision, then commit without an actor hop.
+    // A local checkpoint or another accepted batch invalidates the entire plan.
+    func applyRecords(_ changes: [RecordChange], repair: Bool = false) async throws {
+        while enabled && !accountBlocked {
+            captureLocalEditsIfNeeded()
+            if let task = captureTask { await task.value; continue }
+            let revision = localEditRevision
+            let plan = try await worker.prepareChanges(changes, state: state, repair: repair)
+            guard enabled && !accountBlocked else { return }
+            guard revision == localEditRevision, captureTask == nil, !localCaptureNeeded else { continue }
+            applying = true
+            defer { applying = false }
+            var credentialsChanged = false
+            for (id, password) in plan.passwords where connections.password(connectionID: id) != password {
+                try connections.storePassword(connectionID: id, password: password)
+                credentialsChanged = true
+            }
+            state.items = plan.items
+            state.pending = plan.pending
+            localEditRevision += 1
+            plan.writes.apply(to: defaults)
+            for profile in plan.profiles { applyConnection(profile) }
+            if plan.writes.changed || !plan.profiles.isEmpty {
+                if plan.reloadConnections { connections.reload() }
+                capture(initial: true, keys: plan.playbackKeys, notify: !credentialsChanged)
+            }
+            if credentialsChanged { NotificationCenter.default.post(name: Self.dataChanged, object: nil) }
+            return
+        }
+    }
+
+    private func applyConnection(_ value: Value) {
+        let f = value.fields
         switch value.kind {
         case "server":
             guard let key = f["id"] else { return }
-            ConnectionPreferences.shared.applySyncedProfile(id: key, fields: f,
+            connections.applySyncedProfile(id: key, fields: f,
                 updated: value.updated.timeIntervalSince1970, deleted: value.state == "deleted")
         case "connection":
             // Retain old selected-server records only as migration input. Never switch another device's browser.
@@ -412,59 +433,16 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
                 var fields = f; fields["id"] = key; fields["updated"] = String(value.updated.timeIntervalSince1970)
                 profiles[key] = fields; defaults.set(profiles, forKey: "serverProfiles.v1")
             }
-        case "favorite":
-            guard let address=f["server"], let server=Self.serverURL(address),
-                  let share=f["share"], let path=f["path"],
-                  let favorite=FavoriteLocation(server:server,share:share,path:path,connectionID:f["connectionID"],identity:f["identity"]) else { return }
-            let previousFavorites=defaults.data(forKey:"favoriteLocations.v1").flatMap { try? JSONDecoder().decode([FavoriteLocation].self,from:$0) } ?? []
-            var favorites=previousFavorites
-            favorites.removeAll { $0.id == favorite.id }
-            if value.state != "deleted" { favorites.append(favorite) }
-            favorites.sort(by: FavoriteLocation.alphabeticallyPrecedes)
-            if favorites != previousFavorites { defaults.set(try JSONEncoder().encode(favorites),forKey:"favoriteLocations.v1") }
-        case "video":
-            guard let key = f["key"] else { return }
-            // Inactive metadata is a bounded local cache. Keep it when a cloud
-            // bookmark resets so reopening the same video cannot lose its name.
-            guard value.state != "deleted" else { return }
-            if let file = PlaybackFile(fields: f), file.key == key { PlaybackPositions.shared.remember(file) }
-        case "position":
-            guard let key=f["key"] else { return }
-            let previousPositions=defaults.dictionary(forKey:"playbackPositions.v1") as? [String:[String:Double]] ?? [:]
-            let previousResets=defaults.dictionary(forKey:"playbackResets.v1") as? [String:Double] ?? [:]
-            var positions=previousPositions
-            var resets=previousResets
-            if value.state == "inProgress", let seconds=f["seconds"].flatMap(Double.init), let duration=f["duration"].flatMap(Double.init),
-               seconds.isFinite, duration.isFinite, seconds>0, seconds<duration {
-                positions[key]=["seconds":seconds,"duration":duration,"updated":value.updated.timeIntervalSince1970]
-                resets.removeValue(forKey:key)
-            } else {
-                positions.removeValue(forKey:key); resets[key]=value.updated.timeIntervalSince1970
-            }
-            if positions.count>500 {
-                for key in positions.keys.sorted(by:{ (positions[$0]?["updated"] ?? 0) > (positions[$1]?["updated"] ?? 0) }).dropFirst(500) { positions.removeValue(forKey:key) }
-            }
-            if resets.count>500 {
-                for key in resets.keys.sorted(by:{ resets[$0]! > resets[$1]! }).dropFirst(500) { resets.removeValue(forKey:key) }
-            }
-            let history = PlaybackPositions(defaults: defaults)
-            history.applyCompletion(value.state == "completed" ? f : nil, for: key,
-                                    updated: value.updated.timeIntervalSince1970)
-            if positions != previousPositions { defaults.set(positions,forKey:"playbackPositions.v1") }
-            if resets != previousResets { defaults.set(resets,forKey:"playbackResets.v1") }
-            PlaybackPositions(defaults: defaults).applySyncedAudio(value.state == "inProgress" ? f["audio"] : nil, for: key)
-            PlaybackPositions(defaults: defaults).applySyncedSubtitle(value.state == "inProgress" ? f["subtitle"] : nil, for: key)
         default: break
         }
     }
     func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
         guard enabled, !accountBlocked else { return }
-        capture()
-        applying=true
-        defer { applying=false }
         do {
             switch event {
-            case .stateUpdate(let event): state.engine=event.stateSerialization
+            case .stateUpdate(let event):
+                state.engine = event.stateSerialization
+                try await persist(includeOutbox: false)
             case .accountChange(let event):
                 switch event.changeType {
                 case .signIn(let user):
@@ -474,35 +452,29 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
                 }
                 if accountBlocked { status="The iCloud account changed. Sync is paused to keep the accounts separate."; return }
             case .fetchedRecordZoneChanges(let event):
-                for change in event.modifications { try merge(change.record) }
-                // App deletions use tombstones. A hard deletion from iCloud must not
-                // be silently resurrected from an old local pending copy.
-                for deletion in event.deletions {
-                    let key=deletion.recordID.recordName
-                    if var item=state.items[key] {
-                        item.value.state=item.value.kind == "position" ? "reset":"deleted"
-                        if item.value.kind == "position" { item.value.fields.removeValue(forKey: "subtitle"); item.value.fields.removeValue(forKey: "audio") }
-                        item.value.updated=Date(); item.value.operation=UUID().uuidString
-                        try apply(item.value); state.items[key]=item
-                    }
-                    state.pending.remove(key)
-                }
+                guard !event.modifications.isEmpty || !event.deletions.isEmpty else { return }
+                let incoming = await worker.decode(event.modifications.map(\.record), acknowledging: false)
+                var changes = incoming.changes
+                changes += event.deletions.map { .deleted($0.recordID.recordName) }
+                try await applyRecords(changes)
+                try await persist()
+                if let error = incoming.error { throw error }
             case .sentRecordZoneChanges(let event):
-                for record in event.savedRecords { try merge(record) }
+                guard !event.savedRecords.isEmpty || !event.failedRecordSaves.isEmpty else { return }
+                let saved = await worker.decode(event.savedRecords, acknowledging: true)
+                let conflicts = await worker.decode(event.failedRecordSaves.compactMap { $0.error.code == .serverRecordChanged ? $0.error.serverRecord : nil }, acknowledging: false)
+                try await applyRecords(saved.changes + conflicts.changes)
                 for failure in event.failedRecordSaves {
-                    if failure.error.code == .serverRecordChanged, let remote=failure.error.serverRecord { try merge(remote) }
-                    else if failure.error.code == .zoneNotFound { syncEngine.state.add(pendingDatabaseChanges:[.saveZone(CKRecordZone(zoneID:zone))]) }
-                    else { lastFailure=failure.error }
+                    if failure.error.code == .serverRecordChanged, failure.error.serverRecord != nil { continue }
+                    if failure.error.code == .zoneNotFound { syncEngine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zone))]) }
+                    else { lastFailure = failure.error }
                 }
+                try await persist()
+                if let error = saved.error ?? conflicts.error { throw error }
             case .sentDatabaseChanges(let event): if let failure=event.failedZoneSaves.first { lastFailure=failure.error }
             default: break
             }
-            ConnectionPreferences.shared.reload()
-            capture(initial: true, allowingApply: true)
-            observed=snapshots()
-            try persist()
-            NotificationCenter.default.post(name:Self.dataChanged,object:nil)
-        } catch { lastFailure=error }
+        } catch { lastFailure=error; repairNeeded=true }
     }
     func nextRecordZoneChangeBatch(_ context: CKSyncEngine.SendChangesContext,syncEngine: CKSyncEngine) async -> CKSyncEngine.RecordZoneChangeBatch? {
         guard enabled, !accountBlocked else { return nil }
@@ -530,6 +502,7 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
             capture(); await synchronize()
         default: return
         }
+        await drainCaptures()
         print("BORAMIN_ICLOUD_PREFERENCE_CHECK action=\(args[index+1]) enabled=\(enabled) pending=\(pendingCount)")
     }
 
@@ -542,7 +515,7 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
                 "digest":SHA256.hash(data:data).map { String(format:"%02x",$0) }.joined(),
                 "servers":active.filter { $0.kind == "server" }.count,
                 "credentials":active.filter { value in
-                    value.kind == "server" && ConnectionPreferences.shared.password(connectionID: value.fields["id"]) != nil
+                    value.kind == "server" && connections.password(connectionID: value.fields["id"]) != nil
                 }.count,
                 "favorites":active.filter { $0.kind == "favorite" }.count,
                 "positions":active.filter { $0.kind == "position" && $0.state == "inProgress" }.count]

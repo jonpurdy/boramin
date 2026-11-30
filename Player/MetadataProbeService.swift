@@ -101,10 +101,23 @@ enum MetadataProbeService {
         UserDefaults.standard.object(forKey: throttleBackgroundTasksKey) as? Bool ?? throttleBackgroundTasksDefault
     }
     @MainActor private static var thumbnailConcurrency: Int { throttlesBackgroundTasks ? 1 : 2 }
+    @MainActor private static var playbackWorkReadyAt = ContinuousClock.now
     @MainActor private static var thumbnailReadyAt = ContinuousClock.now.advanced(by: .milliseconds(400))
 
     @MainActor static func noteThumbnailNavigation() {
         thumbnailReadyAt = ContinuousClock.now.advanced(by: .milliseconds(400))
+    }
+
+    @MainActor static func notePlaybackDismissal() {
+        playbackWorkReadyAt = ContinuousClock.now.advanced(by: .seconds(3))
+    }
+
+    @MainActor static func waitAfterPlayback() async -> Bool {
+        while throttlesBackgroundTasks, ContinuousClock.now < playbackWorkReadyAt {
+            do { try await ContinuousClock().sleep(until: playbackWorkReadyAt) }
+            catch { return false }
+        }
+        return !Task.isCancelled
     }
     #else
     private static let thumbnailConcurrency = 2
@@ -130,8 +143,9 @@ enum MetadataProbeService {
                 continue
             }
             #if os(tvOS)
-            if throttlesBackgroundTasks, ContinuousClock.now < thumbnailReadyAt {
-                do { try await ContinuousClock().sleep(until: thumbnailReadyAt) } catch { return nil }
+            let readyAt = max(thumbnailReadyAt, playbackWorkReadyAt)
+            if throttlesBackgroundTasks, ContinuousClock.now < readyAt {
+                do { try await ContinuousClock().sleep(until: readyAt) } catch { return nil }
                 continue
             }
             #endif
