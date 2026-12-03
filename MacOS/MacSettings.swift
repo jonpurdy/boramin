@@ -4,6 +4,7 @@ struct MacSettingsView: View {
     @ObservedObject var browser: Browser
     @ObservedObject private var cloud = ICloudSync.shared
     @AppStorage("displayAllFiles") private var allFiles = false
+    @AppStorage(PlaybackRepeatMode.preferenceKey) private var repeatMode = PlaybackRepeatMode.off
     @AppStorage("showDebugInfo") private var debug = false
     @AppStorage(PlaybackStatusLightMode.preferenceKey) private var statusLightMode = PlaybackStatusLightMode.legacyDefault
     @State private var showingFeedback = false
@@ -18,6 +19,7 @@ struct MacSettingsView: View {
             }
             Section {
                 Toggle("Display all files", isOn: $allFiles)
+                PlaybackRepeatPicker(selection: $repeatMode)
             }
             Section {
                 SubtitleSizeSetting()

@@ -9,6 +9,9 @@ private enum LibrarySection: String, CaseIterable, Identifiable {
 
 struct MacLibraryView: View {
     @ObservedObject var library: MacLibrary
+    @ObservedObject private var filesBrowser: Browser
+    @ObservedObject private var favoritesBrowser: Browser
+    @ObservedObject private var watchingBrowser: Browser
     @StateObject private var favorites = Favorites()
     @State private var section: LibrarySection? = .favorites
     @State private var favoriteOpen = false
@@ -26,6 +29,18 @@ struct MacLibraryView: View {
     @AppStorage("showVideoThumbnails") private var showVideoThumbnails = false
     @Environment(\.defaultMinListRowHeight) private var defaultRowHeight
     @Environment(\.scenePhase) private var phase
+
+    init(library: MacLibrary) {
+        self.library = library
+        filesBrowser = library.files
+        favoritesBrowser = library.favoritesBrowser
+        watchingBrowser = library.watchingBrowser
+    }
+
+    private var canShowUpdate: Bool {
+        phase == .active && !library.showConnection &&
+            [filesBrowser, favoritesBrowser, watchingBrowser].allSatisfy { !$0.busy && $0.playing == nil }
+    }
 
     var body: some View {
         NavigationSplitView {
@@ -80,6 +95,7 @@ struct MacLibraryView: View {
             PlaybackPresenter(browser: library.favoritesBrowser)
             PlaybackPresenter(browser: library.watchingBrowser)
         }
+        .modifier(AppUpdateAlert(canPresent: canShowUpdate))
         .task { refreshSavedLists() }
         .onChange(of: section) { _, _ in
             if showingLibrarySearch { closeSearch() }
@@ -283,7 +299,7 @@ private struct MacFilesView: View {
         .alternatingRowBackgrounds(browser.connectionError != nil && !browser.busy && !browser.connected ? .disabled : .automatic)
         .contextMenu(forSelectionType: String.self) { ids in
             if let row = rows.first(where: { ids.contains($0.id) }) {
-                Button(row.directory ? "Open" : "Play") { open(row) }.disabled(browser.busy || (!row.directory && row.entry?.playable != true))
+                Button(row.directory ? "Open" : "Play") { open(row, in: rows) }.disabled(browser.busy || (!row.directory && row.entry?.playable != true))
                 if row.directory, let favorite = location(row) {
                     Button("Search…", systemImage: "magnifyingglass") { openSearch(.folder(favorite)) }
                     if favorites.contains(favorite) { Button("Remove Favorite") { favorites.remove(favorite) } }
@@ -303,7 +319,7 @@ private struct MacFilesView: View {
                     if entry.progress != nil || watched { Button("Reset Playback") { browser.resetPlayback(entry) } }
                 }
             }
-        } primaryAction: { ids in if let row = rows.first(where: { ids.contains($0.id) }), !browser.busy { open(row) } }
+        } primaryAction: { ids in if let row = rows.first(where: { ids.contains($0.id) }), !browser.busy { open(row, in: rows) } }
         .sheet(item: $speedTestEntry) { RemoteSpeedTestSheet(browser: browser, entry: $0) }
         .alert("Delete File?", isPresented: Binding(get: { fileToDelete != nil }, set: { if !$0 { fileToDelete = nil } }), presenting: fileToDelete) { entry in
             Button("Delete", role: .destructive) { browser.deleteFile(entry); fileToDelete = nil; selection.remove(entry.id) }
@@ -339,10 +355,10 @@ private struct MacFilesView: View {
             Button("OK") { browser.error = nil }
         } message: { Text(browser.error ?? "") }
     }
-    private func open(_ row: MacFileRow) {
+    private func open(_ row: MacFileRow, in rows: [MacFileRow]) {
         if let entry = row.entry {
             if entry.directory { browser.openDirectory(entry.path) }
-            else if entry.playable { browser.play(entry) }
+            else if entry.playable { browser.play(entry, orderedEntries: rows.compactMap(\.entry)) }
         } else { browser.openShare(row.id) }
     }
     private func location(_ row: MacFileRow) -> FavoriteLocation? {

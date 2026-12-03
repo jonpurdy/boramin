@@ -85,6 +85,25 @@ struct PlayerError: LocalizedError {
     }
 }
 
+enum PlaybackRepeatMode: String, CaseIterable {
+    case off = "Off"
+    case one = "Repeat One"
+    case all = "Repeat All"
+
+    static let title = "Repeat"
+    static let preferenceKey = "playbackRepeatMode"
+
+    static var current: Self {
+        get { UserDefaults.standard.string(forKey: preferenceKey).flatMap(Self.init(rawValue:)) ?? .off }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: preferenceKey) }
+    }
+
+    static func nextIndex(selected: Int, count: Int) -> Int? {
+        guard count > 1, (0..<count).contains(selected) else { return nil }
+        return (selected + 1) % count
+    }
+}
+
 enum PlaybackStatusLightMode: String, CaseIterable {
     case off = "Off"
     case warningsOnly = "Warning or Errors Only"
@@ -411,6 +430,56 @@ final class PreparedMedia: Identifiable {
     let keyframes: [Double]
     let positionKey: String?
     @MainActor var reopenPosition: Double?
+    @MainActor var requestAdvance: (() -> Bool)?
+    @MainActor func repeatsCurrentItem() -> Bool {
+        switch PlaybackRepeatMode.current {
+        case .off: false
+        case .one: true
+        case .all: requestAdvance?() != true
+        }
+    }
+    @MainActor func restartFromBeginning(player: AVPlayer) async throws {
+        #if canImport(AetherEngine)
+        if let backend = streaming?.aetherPlayback {
+            let oldItem = player.currentItem
+            let characteristics: [AVMediaCharacteristic] = [.audible, .legible]
+            var selections: [(AVMediaCharacteristic, Any?)] = []
+            if let oldItem {
+                for characteristic in characteristics {
+                    if let group = try? await oldItem.asset.loadMediaSelectionGroup(for: characteristic) {
+                        let selection = oldItem.currentMediaSelection.selectedMediaOption(in: group)
+                        selections.append((characteristic, selection?.propertyList()))
+                    }
+                }
+            }
+            try await backend.restartFromBeginning()
+            if let newItem = backend.player?.currentItem {
+                for (characteristic, propertyList) in selections {
+                    guard let group = try? await newItem.asset.loadMediaSelectionGroup(for: characteristic) else { continue }
+                    if let propertyList, let option = group.mediaSelectionOption(withPropertyList: propertyList) {
+                        newItem.select(option, in: group)
+                    } else if propertyList == nil, group.allowsEmptySelection {
+                        newItem.select(nil, in: group)
+                    }
+                }
+            }
+            return
+        }
+        #endif
+        guard await player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) else {
+            throw PlayerError("Unable to restart playback.")
+        }
+    }
+
+    @MainActor func resumeAfterRepeat(player: AVPlayer) {
+        #if canImport(AetherEngine)
+        if let backend = streaming?.aetherPlayback {
+            backend.engine.play()
+            return
+        }
+        #endif
+        player.play()
+    }
     @MainActor var requestReopen: ((Double) -> Bool)?
     @MainActor var audioSelection: SavedTrackSelection?
     @MainActor var subtitleSelection: SavedSubtitleSelection?
@@ -1454,7 +1523,7 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
                 defaults.removePersistentDomain(forName: domain)
             }
         }
-        guard let saved, let player else { restoredPosition = true; return }
+        guard let saved, saved > 0, let player else { restoredPosition = true; return }
         // Start at the preceding keyframe so resuming never skips unwatched
         // content and doesn't require decoding a long preroll after audio starts.
         let target = media.usesSampleBufferVideo && !media.keyframes.isEmpty ? (media.keyframes.last { $0 <= saved } ?? 0) : saved
@@ -1643,8 +1712,24 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
                     PlaybackPositions.shared.complete(key, duration: self.media.info.duration,
                                                       subtitle: self.media.subtitleSelection, audio: self.media.audioSelection)
                 }
-                // Dismiss the existing full-screen presentation, preserving browser navigation.
-                self.onDismiss?()
+                if self.media.repeatsCurrentItem(), let player = self.player {
+                    Task { @MainActor in
+                        guard self.active else { return }
+                        do {
+                            try await self.media.restartFromBeginning(player: player)
+                            guard self.active, let currentPlayer = self.player else { return }
+                            self.video?.seek(to: 0)
+                            self.completedPlayback = false
+                            self.media.resumeAfterRepeat(player: currentPlayer)
+                        } catch is CancellationError {
+                            return
+                        } catch {
+                            if self.active { self.onFailure?(RemoteErrorMessage.message(for: error)) }
+                        }
+                    }
+                } else {
+                    self.onDismiss?()
+                }
             }
         }
     }
@@ -1678,6 +1763,13 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
                 UserDefaults.standard.set(enabled, forKey: "showDebugInfo")
                 self.updateDebugOverlays()
             }
+            let repeatMode = PlaybackRepeatMode.current
+            let repeatChoices = PlaybackRepeatMode.allCases.map { mode in
+                UIAction(title: mode.rawValue, state: repeatMode == mode ? .on : .off) { _ in
+                    PlaybackRepeatMode.current = mode
+                }
+            }
+            let repeatMenu = UIMenu(title: PlaybackRepeatMode.title, options: .singleSelection, children: repeatChoices)
             let lightMode = PlaybackStatusLightMode.current
             let lightChoices = PlaybackStatusLightMode.allCases.map { mode in
                 UIAction(title: mode.rawValue, state: lightMode == mode ? .on : .off) { [weak self] _ in
@@ -1688,7 +1780,7 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
             }
             let light = UIMenu(title: PlaybackStatusLightMode.title, options: [.displayInline, .singleSelection],
                                children: lightChoices)
-            complete([route, subtitleSize, debug, light])
+            complete([repeatMenu, route, subtitleSize, debug, light])
         }
         menus.append(UIMenu(title: "Settings", image: UIImage(systemName: "gearshape"),
                             identifier: UIMenu.Identifier("boramin.settings"), children: [settings]))

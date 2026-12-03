@@ -319,6 +319,18 @@ struct PlaybackMenuButtons: View {
     }
 }
 
+struct PlaybackRepeatPicker: View {
+    @Binding var selection: PlaybackRepeatMode
+
+    var body: some View {
+        Picker(PlaybackRepeatMode.title, selection: $selection) {
+            ForEach(PlaybackRepeatMode.allCases, id: \.self) { mode in
+                Text(mode.rawValue).tag(mode)
+            }
+        }
+    }
+}
+
 /// Keep the native menu stable while the surrounding player publishes position and track updates.
 struct PlaybackSettingsMenu: View, Equatable {
     let mediaID: UUID
@@ -326,6 +338,7 @@ struct PlaybackSettingsMenu: View, Equatable {
     let playbackFocus: FocusState<TVPlaybackFocus?>.Binding
     #endif
     let onRouteChanged: () -> Void
+    @AppStorage(PlaybackRepeatMode.preferenceKey) private var repeatMode = PlaybackRepeatMode.off
     @AppStorage("showDebugInfo") private var showDebug = false
     @AppStorage(PlaybackStatusLightMode.preferenceKey) private var statusLightMode = PlaybackStatusLightMode.legacyDefault
 
@@ -335,6 +348,24 @@ struct PlaybackSettingsMenu: View, Equatable {
 
     var body: some View {
         Menu {
+            #if os(iOS) || os(tvOS)
+            Menu(PlaybackRepeatMode.title) {
+                ForEach(PlaybackRepeatMode.allCases, id: \.self) { mode in
+                    Button {
+                        repeatMode = mode
+                    } label: {
+                        if mode == repeatMode {
+                            Label(mode.rawValue, systemImage: "checkmark")
+                        } else {
+                            Text(mode.rawValue)
+                        }
+                    }
+                    .menuActionDismissBehavior(.enabled)
+                }
+            }
+            #else
+            PlaybackRepeatPicker(selection: $repeatMode)
+            #endif
             AVPlayerPreferenceToggle(onChange: onRouteChanged)
             SubtitleSizeMenu()
             Toggle("Show Debug Info", isOn: $showDebug)

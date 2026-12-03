@@ -4,6 +4,7 @@
 Uses Xcode's standard archive/export workflow. Never uploads a build or copies
 CloudKit records. The CloudKit Production schema must be deployed separately.
 """
+from datetime import datetime
 from pathlib import Path
 import argparse
 import plistlib
@@ -13,6 +14,7 @@ root = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('platform', choices=['ios', 'tvos', 'macos'])
 parser.add_argument('--export', action='store_true', help='Also export an App Store Connect distribution locally (no upload)')
+parser.add_argument('--organizer', action='store_true', help='Save the archive in Xcode Organizer’s default Archives folder')
 parser.add_argument('--build-number', type=int, help='Optional positive build number for the archive')
 args = parser.parse_args()
 if args.build_number is not None and args.build_number < 1:
@@ -25,7 +27,12 @@ project, scheme, destination = {
 }[args.platform]
 output = root/'build/TestFlight'/args.platform
 archive = output/'BoraMin.xcarchive'
+if args.organizer:
+    now = datetime.now()
+    directory = Path.home()/'Library/Developer/Xcode/Archives'/now.strftime('%Y-%m-%d')
+    archive = directory/f"{scheme} {now:%H.%M.%S.%f}.xcarchive"
 output.mkdir(parents=True, exist_ok=True)
+archive.parent.mkdir(parents=True, exist_ok=True)
 command = ['xcodebuild', '-project', project, '-scheme', scheme, '-configuration', 'Release',
            '-destination', destination, '-derivedDataPath', str(root/'build/TestFlight/DerivedData'/args.platform),
            '-archivePath', str(archive), '-allowProvisioningUpdates', 'archive']

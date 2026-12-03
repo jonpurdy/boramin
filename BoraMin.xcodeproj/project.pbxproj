@@ -256,13 +256,13 @@
 				<key>CODE_SIGN_STYLE</key>
 				<string>Automatic</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>20</string>
+				<string>21</string>
 				<key>GENERATE_INFOPLIST_FILE</key>
 				<string>YES</string>
 				<key>INFOPLIST_FILE</key>
 				<string>tvOS/TopShelf/Info.plist</string>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.2</string>
+				<string>0.8.3</string>
 				<key>PRODUCT_BUNDLE_IDENTIFIER</key>
 				<string>$(BORAMIN_APP_BUNDLE_ID).TopShelf</string>
 				<key>PRODUCT_NAME</key>
@@ -452,7 +452,7 @@
 				<key>CODE_SIGN_STYLE</key>
 				<string>Automatic</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>20</string>
+				<string>21</string>
 				<key>DEFINES_MODULE</key>
 				<string>NO</string>
 				<key>DYLIB_INSTALL_NAME_BASE</key>
@@ -480,7 +480,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-tvos-simulator/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.2</string>
+				<string>0.8.3</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-lavformat</string>
@@ -539,7 +539,7 @@
 				<key>COMBINE_HIDPI_IMAGES</key>
 				<string>YES</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>20</string>
+				<string>21</string>
 				<key>ENABLE_HARDENED_RUNTIME</key>
 				<string>YES</string>
 				<key>GENERATE_INFOPLIST_FILE</key>
@@ -562,7 +562,7 @@
 				<key>MACOSX_DEPLOYMENT_TARGET</key>
 				<string>15.0</string>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.2</string>
+				<string>0.8.3</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-framework</string>
@@ -1030,7 +1030,7 @@
 				<key>CODE_SIGN_STYLE</key>
 				<string>Automatic</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>20</string>
+				<string>21</string>
 				<key>GENERATE_INFOPLIST_FILE</key>
 				<string>YES</string>
 				<key>HEADER_SEARCH_PATHS</key>
@@ -1057,7 +1057,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-tvos-simulator/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.2</string>
+				<string>0.8.3</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-framework</string>
@@ -1145,13 +1145,13 @@
 				<key>CODE_SIGN_STYLE</key>
 				<string>Automatic</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>20</string>
+				<string>21</string>
 				<key>GENERATE_INFOPLIST_FILE</key>
 				<string>YES</string>
 				<key>INFOPLIST_FILE</key>
 				<string>tvOS/TopShelf/Info.plist</string>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.2</string>
+				<string>0.8.3</string>
 				<key>PRODUCT_BUNDLE_IDENTIFIER</key>
 				<string>$(BORAMIN_APP_BUNDLE_ID).TopShelf</string>
 				<key>PRODUCT_NAME</key>
@@ -1278,7 +1278,7 @@
 				<key>CODE_SIGN_STYLE</key>
 				<string>Automatic</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>20</string>
+				<string>21</string>
 				<key>DEFINES_MODULE</key>
 				<string>NO</string>
 				<key>DYLIB_INSTALL_NAME_BASE</key>
@@ -1302,7 +1302,7 @@
 				<key>MACOSX_DEPLOYMENT_TARGET</key>
 				<string>15.0</string>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.2</string>
+				<string>0.8.3</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-lavformat</string>
@@ -1357,7 +1357,7 @@
 				<key>CODE_SIGN_STYLE</key>
 				<string>Automatic</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>20</string>
+				<string>21</string>
 				<key>DEFINES_MODULE</key>
 				<string>NO</string>
 				<key>DYLIB_INSTALL_NAME_BASE</key>
@@ -1381,7 +1381,7 @@
 				<key>MACOSX_DEPLOYMENT_TARGET</key>
 				<string>15.0</string>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.2</string>
+				<string>0.8.3</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-lavformat</string>
@@ -1523,7 +1523,7 @@
 				<key>CODE_SIGN_STYLE</key>
 				<string>Automatic</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>20</string>
+				<string>21</string>
 				<key>DEFINES_MODULE</key>
 				<string>NO</string>
 				<key>DYLIB_INSTALL_NAME_BASE</key>
@@ -1545,7 +1545,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-ios/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.2</string>
+				<string>0.8.3</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-lavformat</string>
@@ -1761,6 +1761,7 @@
 			<array>
 				<string>3D0E9AC5A0E386BE90940ACB</string>
 				<string>257B81773334C6BBED53FC8A</string>
+				<string>CADD7FDB11C67D97BD17A389</string>
 				<string>2F9D106247E0407D059DC12B</string>
 				<string>D97BFF08D01A90B2506149BA</string>
 				<string>4993AA3D61ADE87CF2463A99</string>
@@ -1844,6 +1845,17 @@
 			<string>sourcecode.swift</string>
 			<key>path</key>
 			<string>Player/ThumbnailCache.swift</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
+		</dict>
+		<key>756882AFDB2B8716CA4ACE44</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Player/AppUpdateChecker.swift</string>
 			<key>sourceTree</key>
 			<string>SOURCE_ROOT</string>
 		</dict>
@@ -1999,7 +2011,7 @@
 				<key>CODE_SIGN_STYLE</key>
 				<string>Automatic</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>20</string>
+				<string>21</string>
 				<key>GENERATE_INFOPLIST_FILE</key>
 				<string>YES</string>
 				<key>HEADER_SEARCH_PATHS</key>
@@ -2026,7 +2038,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-tvos-simulator/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.2</string>
+				<string>0.8.3</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-framework</string>
@@ -2166,6 +2178,13 @@
 			<key>isa</key>
 			<string>PBXBuildFile</string>
 		</dict>
+		<key>9075FF6F793E9B2E196AC589</key>
+		<dict>
+			<key>fileRef</key>
+			<string>756882AFDB2B8716CA4ACE44</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
 		<key>90CBC478660CD39321381AAE</key>
 		<dict>
 			<key>fileRef</key>
@@ -2218,7 +2237,7 @@
 				<key>CODE_SIGN_STYLE</key>
 				<string>Automatic</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>20</string>
+				<string>21</string>
 				<key>DEFINES_MODULE</key>
 				<string>NO</string>
 				<key>DYLIB_INSTALL_NAME_BASE</key>
@@ -2246,7 +2265,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-tvos-simulator/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.2</string>
+				<string>0.8.3</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-lavformat</string>
@@ -2318,7 +2337,7 @@
 				<key>COMBINE_HIDPI_IMAGES</key>
 				<string>YES</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>20</string>
+				<string>21</string>
 				<key>ENABLE_HARDENED_RUNTIME</key>
 				<string>YES</string>
 				<key>GENERATE_INFOPLIST_FILE</key>
@@ -2341,7 +2360,7 @@
 				<key>MACOSX_DEPLOYMENT_TARGET</key>
 				<string>15.0</string>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.2</string>
+				<string>0.8.3</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-framework</string>
@@ -2431,6 +2450,7 @@
 			<array>
 				<string>CBF1802B2A2C8AF12ADA9E29</string>
 				<string>57E2082349DDAF4E64DDCF04</string>
+				<string>756882AFDB2B8716CA4ACE44</string>
 				<string>BFAF7ACB17F29A6048C4A881</string>
 				<string>0A9BA878452EF6328AE08E12</string>
 				<string>EC59CAFB4370F5582E9C3056</string>
@@ -2502,7 +2522,7 @@
 				<key>CODE_SIGN_STYLE</key>
 				<string>Automatic</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>20</string>
+				<string>21</string>
 				<key>GENERATE_INFOPLIST_FILE</key>
 				<string>YES</string>
 				<key>HEADER_SEARCH_PATHS</key>
@@ -2523,7 +2543,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-ios/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.2</string>
+				<string>0.8.3</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-framework</string>
@@ -2592,7 +2612,7 @@
 				<key>CODE_SIGN_STYLE</key>
 				<string>Automatic</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>20</string>
+				<string>21</string>
 				<key>GENERATE_INFOPLIST_FILE</key>
 				<string>YES</string>
 				<key>HEADER_SEARCH_PATHS</key>
@@ -2613,7 +2633,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-ios/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.2</string>
+				<string>0.8.3</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-framework</string>
@@ -2815,6 +2835,13 @@
 		<dict>
 			<key>fileRef</key>
 			<string>FD81068AD11CEE6191CAFB86</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
+		<key>B4FFF8BC03859699E11F15A1</key>
+		<dict>
+			<key>fileRef</key>
+			<string>756882AFDB2B8716CA4ACE44</string>
 			<key>isa</key>
 			<string>PBXBuildFile</string>
 		</dict>
@@ -3149,6 +3176,13 @@
 			<key>isa</key>
 			<string>PBXBuildFile</string>
 		</dict>
+		<key>CADD7FDB11C67D97BD17A389</key>
+		<dict>
+			<key>fileRef</key>
+			<string>756882AFDB2B8716CA4ACE44</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
 		<key>CB4C26404F376F6FC7C5797A</key>
 		<dict>
 			<key>explicitFileType</key>
@@ -3246,6 +3280,7 @@
 			<array>
 				<string>2D5507DA93FC8F66DE5F77E3</string>
 				<string>293BF305B4A9CC9CF961D919</string>
+				<string>B4FFF8BC03859699E11F15A1</string>
 				<string>B149C7A24184C8A1BD39F0BE</string>
 				<string>5B7B837E8A8915D5094B296E</string>
 				<string>C06B6277F6DF1CCECEC8D1EC</string>
@@ -3301,7 +3336,7 @@
 				<key>CODE_SIGN_STYLE</key>
 				<string>Automatic</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>20</string>
+				<string>21</string>
 				<key>DEFINES_MODULE</key>
 				<string>NO</string>
 				<key>DYLIB_INSTALL_NAME_BASE</key>
@@ -3323,7 +3358,7 @@
 					<string>$(SRCROOT)/vendor/ffmpeg-ios/lib</string>
 				</array>
 				<key>MARKETING_VERSION</key>
-				<string>0.8.2</string>
+				<string>0.8.3</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>-lavformat</string>
@@ -3551,6 +3586,7 @@
 			<array>
 				<string>CFF32846CC815EDACD5D4E5C</string>
 				<string>6FB6B09062744496ECD336E2</string>
+				<string>9075FF6F793E9B2E196AC589</string>
 				<string>864167A39F07DDDB1B61DF65</string>
 				<string>CF50BAE47F7C65EE4297CB17</string>
 				<string>5F1F77F50E474362C27E40B0</string>

@@ -16,6 +16,8 @@ run([sys.executable, 'tools/test_thumbnails.py'])
 # Playback probes build through the production Xcode project below.
 with tempfile.TemporaryDirectory(prefix='boramin-tests-') as tmp:
     tmp=Path(tmp)
+    run(['swiftc','-module-cache-path',root/'build/MacModuleCache','Player/AppUpdateChecker.swift','Tests/AppUpdateTests.swift','-o',tmp/'app-update-tests'])
+    run([tmp/'app-update-tests'])
     run(['swiftc','-module-cache-path',root/'build/MacModuleCache','Player/PlaybackPositions.swift','Tests/PlaybackPositionsTests.swift','-o',tmp/'position-tests'])
     run([tmp/'position-tests'])
     run(['swiftc','-module-cache-path',root/'build/MacModuleCache','Player/MediaMetadata.swift','Tests/MediaMetadataTests.swift','-o',tmp/'metadata-tests'])

@@ -262,7 +262,24 @@ private final class MacPlaybackHostWindow: NSWindow {
                     PlaybackPositions.shared.complete(key, duration: self.media.info.duration,
                                                       subtitle: self.media.subtitleSelection, audio: self.media.audioSelection)
                 }
-                self.close()
+                if self.media.repeatsCurrentItem() {
+                    Task { @MainActor in
+                        guard !self.stopped else { return }
+                        do {
+                            try await self.media.restartFromBeginning(player: self.player)
+                            guard !self.stopped else { return }
+                            self.sampleVideo?.seek(to: 0)
+                            self.completed = false
+                            self.media.resumeAfterRepeat(player: self.player)
+                        } catch is CancellationError {
+                            return
+                        } catch {
+                            self.fail(RemoteErrorMessage.message(for: error), allowEngineRecovery: false)
+                        }
+                    }
+                } else {
+                    self.close()
+                }
             }
         })
         itemNotifications.append(NotificationCenter.default.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main) { [weak self] note in
@@ -394,6 +411,18 @@ private final class MacPlaybackHostWindow: NSWindow {
         route.state = PlaybackRoute.prefersAVPlayer ? .on : .off
         menu.addItem(route)
 
+        let repeatItem = NSMenuItem(title: PlaybackRepeatMode.title, action: nil, keyEquivalent: "")
+        let repeatChoices = NSMenu(title: PlaybackRepeatMode.title)
+        for mode in PlaybackRepeatMode.allCases {
+            let choice = NSMenuItem(title: mode.rawValue, action: #selector(selectRepeatMode(_:)), keyEquivalent: "")
+            choice.target = self
+            choice.representedObject = mode.rawValue
+            choice.state = PlaybackRepeatMode.current == mode ? .on : .off
+            repeatChoices.addItem(choice)
+        }
+        repeatItem.submenu = repeatChoices
+        menu.addItem(repeatItem)
+
         let subtitleSize = NSMenuItem(title: SubtitleAppearance.sizeSettingTitle, action: nil, keyEquivalent: "")
         let sizes = NSMenu(title: SubtitleAppearance.sizeSettingTitle)
         for size in SubtitleAppearance.sizes {
@@ -429,6 +458,14 @@ private final class MacPlaybackHostWindow: NSWindow {
         PlaybackRoute.prefersAVPlayer.toggle()
         sender.state = PlaybackRoute.prefersAVPlayer ? .on : .off
         if media.requestReopen?(player.currentTime().seconds) == true { close() }
+    }
+    @objc private func selectRepeatMode(_ sender: NSMenuItem) {
+        guard !stopped, let value = sender.representedObject as? String,
+              let mode = PlaybackRepeatMode(rawValue: value) else { return }
+        PlaybackRepeatMode.current = mode
+        for item in sender.menu?.items ?? [] {
+            item.state = item === sender ? .on : .off
+        }
     }
     @objc private func selectSubtitleSize(_ sender: NSMenuItem) {
         guard !stopped else { return }

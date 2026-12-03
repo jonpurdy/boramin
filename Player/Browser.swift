@@ -105,6 +105,7 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
     var playbackDirectory: URL?
     var activeStream: StreamingSession?
     private var pendingPlaybackReopen: (() -> Void)?
+    private var playbackRemoteSession: RemoteSession?
     static var cache: URL { FileManager.default.temporaryDirectory.appendingPathComponent("BoraMin", isDirectory: true) }
 
     private static let prepareCache: Void = {
@@ -362,7 +363,7 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
             return entry
         }
     }
-    func play(_ entry: BrowserEntry, resumeAt: Double? = nil) {
+    func play(_ entry: BrowserEntry, orderedEntries: [BrowserEntry]? = nil, resumeAt: Double? = nil) {
         perform("Opening stream…") { [self] in
             let flag = cancellation
             guard let session else { throw PlayerError("Connection closed.") }
@@ -380,9 +381,16 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
                 entries[index].codecs = record.codecs
                 entries[index].duration = record.duration
             }
-            if let file = playbackFile(for: entry, session: session) { PlaybackPositions.shared.remember(file) }
-            presentPlayback(media, resumeAt: resumeAt) { [weak self] seconds in
-                self?.play(entry, resumeAt: seconds)
+            let files = (orderedEntries ?? []).compactMap { entry in
+                entry.directory || !entry.playable ? nil : playbackFile(for: entry, session: session)
+            }
+            if let file = playbackFile(for: entry, session: session) {
+                PlaybackPositions.shared.remember(file)
+                presentQueuedPlayback(media, file: file, orderedFiles: files, resumeAt: resumeAt, useDedicatedSession: true)
+            } else {
+                presentPlayback(media, resumeAt: resumeAt, advance: nil) { [weak self] seconds in
+                    self?.play(entry, resumeAt: seconds)
+                }
             }
         }
     }
@@ -395,8 +403,13 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
         _ = try? await readDirectory(location.path, shareName: location.share, manager: manager, connection: saved)
         await manager.disconnect()
     }
-    func openWatching(_ file: PlaybackFile, resumeAt: Double? = nil) {
-        perform("Opening stream…") { [self] in
+    func openWatching(_ file: PlaybackFile, orderedFiles: [PlaybackFile]? = nil, resumeAt: Double? = nil,
+                      useDedicatedSession: Bool = false, advancing: Bool = false) {
+        if advancing, busy {
+            error = "Unable to open the next file while another browser operation is in progress."
+            return
+        }
+        perform("Opening stream…", invalidateConnectionOnFailure: !advancing && !useDedicatedSession) { [self] in
             let flag = cancellation
             connections.reload()
             guard let saved = connections.resolve(id: file.connectionID, server: file.server,
@@ -409,8 +422,27 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
             try await manager.connectShare(name: file.share)
             let attributes = try await manager.attributes(path: file.path)
             try Task.checkCancellation()
-            guard attributes.size == file.size else {
+            guard !attributes.directory, attributes.size == file.size else {
                 throw PlayerError("This file has changed. Open it again from Connections.")
+            }
+            let queue: [PlaybackFile]
+            if let orderedFiles {
+                queue = orderedFiles
+            } else {
+                let parent = (file.path as NSString).deletingLastPathComponent
+                var entries = (try? await manager.readDirectory(path: parent == "/" ? "" : parent)) ?? []
+                try Task.checkCancellation()
+                #if os(tvOS)
+                let order = UserDefaults.standard.string(forKey: FolderSortOrder.key)
+                    .flatMap(FolderSortOrder.init(rawValue:)) ?? .filenameAscending
+                entries.sort(by: order.precedes)
+                #endif
+                queue = entries.compactMap { entry in
+                    guard !entry.directory, entry.playable else { return nil }
+                    if entry.path == file.path, entry.size == file.size { return file }
+                    return PlaybackFile(server: url, share: file.share, path: entry.path, size: entry.size,
+                                        username: saved.username, domain: saved.domain, connectionID: saved.id)
+                }
             }
             let media = try await PreparedMedia.stream(session: manager, path: file.path, size: file.size,
                 title: file.name, directory: Self.cache, cancellation: flag, positionKey: Self.diagnosticPlaybackHistoryEnabled ? file.key : nil)
@@ -419,15 +451,18 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
             let key = MediaMetadataCache.key(server: URL(string: file.server)!, connectionID: file.connectionID, share: file.share, path: file.path, size: file.size)
             let modified = attributes.modified
             metadataCache.save(duration: media.info.duration, codecs: media.codecs, modified: modified, for: key)
-            let old = session
-            session = manager
-            adopted = true
-            connectionID = saved.id; host = saved.server; username = saved.username; domain = saved.domain
-            password = connections.password(connectionID: saved.id) ?? ""
-            presentPlayback(media, resumeAt: resumeAt) { [weak self] seconds in
-                self?.openWatching(file, resumeAt: seconds)
+            if useDedicatedSession {
+                playbackRemoteSession = manager
+            } else {
+                let old = session
+                session = manager
+                connectionID = saved.id; host = saved.server; username = saved.username; domain = saved.domain
+                password = connections.password(connectionID: saved.id) ?? ""
+                Task { await old?.disconnect() }
             }
-            Task { await old?.disconnect() }
+            adopted = true
+            presentQueuedPlayback(media, file: file, orderedFiles: queue, resumeAt: resumeAt,
+                                  useDedicatedSession: useDedicatedSession)
         }
     }
 
@@ -449,6 +484,7 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
         let reopen = pendingPlaybackReopen
         pendingPlaybackReopen = nil
         activeStream?.stop(); activeStream = nil
+        playbackRemoteSession?.abort(); playbackRemoteSession = nil
         playing = nil
         refreshProgress()
         if let directory = playbackDirectory { try? FileManager.default.removeItem(at: directory) }
@@ -456,9 +492,32 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
         Self.reportDiagnosticPlaybackEnded()
         reopen?()
     }
-    private func presentPlayback(_ media: PreparedMedia, resumeAt: Double?, reopen: @escaping (Double) -> Void) {
+    private func presentQueuedPlayback(_ media: PreparedMedia, file: PlaybackFile, orderedFiles: [PlaybackFile],
+                                       resumeAt: Double?, useDedicatedSession: Bool) {
+        let next = orderedFiles.firstIndex(of: file)
+            .flatMap { PlaybackRepeatMode.nextIndex(selected: $0, count: orderedFiles.count) }
+            .map { orderedFiles[$0] }
+        presentPlayback(media, resumeAt: resumeAt, advance: next.map { next in
+            { [weak self] in
+                self?.openWatching(next, orderedFiles: orderedFiles, resumeAt: 0,
+                                   useDedicatedSession: useDedicatedSession, advancing: true)
+            }
+        }) { [weak self] seconds in
+            self?.openWatching(file, orderedFiles: orderedFiles, resumeAt: seconds,
+                               useDedicatedSession: useDedicatedSession)
+        }
+    }
+    private func presentPlayback(_ media: PreparedMedia, resumeAt: Double?, advance: (() -> Void)?,
+                                 reopen: @escaping (Double) -> Void) {
         media.reopenPosition = resumeAt
         let mediaID = media.id
+        if let advance {
+            media.requestAdvance = { [weak self] in
+                guard let self, self.playing?.id == mediaID, self.pendingPlaybackReopen == nil else { return false }
+                self.pendingPlaybackReopen = advance
+                return true
+            }
+        }
         media.requestReopen = { [weak self] seconds in
             guard let self, self.playing?.id == mediaID, self.pendingPlaybackReopen == nil else { return false }
             let target = seconds.isFinite ? max(0, seconds) : 0

@@ -47,6 +47,7 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
     private var lastSample = ProcessInfo.processInfo.systemUptime
     private let stats = PlaybackDebugStats()
     private var seekTask: Task<Void, Never>?
+    private var repeatTask: Task<Void, Never>?
     private var scrubExtractor: FrameExtractor?
     var engine: AetherEngine { backend.engine }
     var decoderLabel: String {
@@ -80,7 +81,7 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         engine.play()
     }
     func seek(to value: Double, resumeAfterSeek: Bool = false) {
-        guard !stopped, value.isFinite, duration > 0 else { return }
+        guard !stopped, repeatTask == nil, value.isFinite, duration > 0 else { return }
         // AetherEngine parks seeks within 0.5 seconds of EOF and rewinds on Play.
         // Leave enough media to resume at the tail and let EOF finish the session.
         let endMargin = engine.isLive ? 0.1 : 0.75
@@ -132,12 +133,30 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         if !directionalTrace.isEmpty { debugText += "\n" + directionalTrace.joined(separator: "\n") }
         #endif
     }
-    func finish() {
-        guard !stopped, !completed else { return }
+    func finish(onFailure: @escaping (String) -> Void) -> Bool {
+        guard !stopped, !completed else { return false }
         completed = true
         if let key = media.positionKey {
             positions.complete(key, duration: duration, subtitle: media.subtitleSelection, audio: media.audioSelection)
         }
+        guard media.repeatsCurrentItem() else { return true }
+        seekTask?.cancel()
+        repeatTask = Task {
+            defer { repeatTask = nil }
+            do {
+                try await backend.restartFromBeginning()
+                guard !Task.isCancelled, !stopped else { return }
+                completed = false
+                engine.play()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, !stopped else { return }
+                stop()
+                onFailure(RemoteErrorMessage.message(for: error))
+            }
+        }
+        return false
     }
     private func save() {
         guard restored, !stopped, !completed, !CommandLine.arguments.contains("--no-playback-history"),
@@ -146,7 +165,7 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
     }
     func stop() {
         guard !stopped else { return }
-        save(); stopped = true; seekTask?.cancel()
+        save(); stopped = true; seekTask?.cancel(); repeatTask?.cancel()
         resetScrubExtractor()
         softwareLog.notice("Software playback closing session=\(self.media.id.uuidString, privacy: .public) position=\(self.position) completed=\(self.completed)")
         media.streaming?.stop(); backend.stop()
@@ -331,7 +350,8 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
             if state == .playing { userPaused = false }
             #endif
             switch state {
-            case .ended: model.finish(); model.stop(); close()
+            case .ended:
+                if model.finish(onFailure: failure) { model.stop(); close() }
             case .error(let message):
                 softwareLog.error("Software playback failed: \(message, privacy: .private)")
                 model.stop(); failure(message)

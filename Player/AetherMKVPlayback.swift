@@ -82,6 +82,18 @@ final class AetherMKVPlayback {
     var onItemChanged: ((AVPlayer, AVPlayerItem) -> Void)?
     private var itemSubscription: AnyCancellable?
     private var stopped = false
+    private var reloadFromStart: ((Int32?) async throws -> Void)?
+
+    func restartFromBeginning() async throws {
+        guard let reloadFromStart, !stopped else { throw PlayerError("Unable to restart playback.") }
+        let audio = engine.activeAudioTrackIndex.flatMap { Int32(exactly: $0) }
+        let subtitle = engine.activeSubtitleTrackIndex
+        try await reloadFromStart(audio)
+        try Task.checkCancellation()
+        guard !stopped else { throw CancellationError() }
+        if let subtitle { engine.selectSubtitleTrack(index: subtitle) }
+        else { engine.clearSubtitle() }
+    }
     init(engine: AetherEngine, info: MediaInfo, enableStyledSubtitles: Bool = false, codecs: MediaCodecs? = nil) {
         self.engine = engine; self.info = info
         self.codecs = codecs ?? info.codecs
@@ -182,7 +194,16 @@ final class AetherMKVPlayback {
                 let codecs = MediaCodecs(video: MediaCodecs.label(probe.videoCodecName),
                                          audio: MediaCodecs.label(probe.audioTracks.first?.codec),
                                          audioTrackCount: probe.audioTracks.count)
-                return AetherMKVPlayback(engine: engine, info: info, enableStyledSubtitles: styled, codecs: codecs)
+                let backend = AetherMKVPlayback(engine: engine, info: info, enableStyledSubtitles: styled, codecs: codecs)
+                let repeatOptions = options
+                backend.reloadFromStart = { audio in
+                    try Task.checkCancellation()
+                    guard !source.cancellation.cancelled else { throw CancellationError() }
+                    try await engine.load(source: .custom(AetherFileReader(source: source), formatHint: formatHint),
+                                          options: repeatOptions, audioSourceStreamIndex: audio)
+                    if case .error(let message) = engine.state { throw PlayerError(message) }
+                }
+                return backend
             } catch { engine.stop(); throw error }
         } onCancel: {
             source.cancellation.cancel()

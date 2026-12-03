@@ -35,6 +35,8 @@ Use the bottom tab bar on iOS or the top tab bar on tvOS to switch between Favor
 - **Throttle Background Tasks (tvOS):** Gives scrolling priority for three seconds after closing playback by deferring new metadata and artwork reads. Cached thumbnails can still display immediately.
 - **Speed test:** on any file, measure the bytes received in about ten seconds, including data from a read still in progress when time runs out.
 - **Audio files:** The browser lets you open remote MP3, M4A, FLAC, WAV, AAC, Opus, OGA, M4B, and MKA files in the existing player.
+- **Repeat:** Under **Repeat** in app Settings or the playback Settings menu, choose **Off**, **Repeat One**, or **Repeat All**. Repeat All starts with the selected file and loops through the playable files in its source folder. If you start playback from Watching or search, BoraMin uses the video’s folder instead of the displayed list. With one file, it repeats that file.
+- **Update check:** BoraMin checks GitHub Releases in the background at launch. It shows a dismissible alert once per newer version, after any active playback ends.
 - **Send Feedback:** Open **Settings → Send Feedback** to send a message to the developer. The app sends BoraMin’s name and the text you enter, followed by the app version, build number, OS version, and device model or Mac architecture shown on the form.
 - **Test Patterns (tvOS):** Open **Settings → Developer → Test Patterns** for **50% Gray**, **Starfield Custom**, and two **0.005%** starfield presets. **RGB + White** uses full brightness. **White with Colored Accents · Variable Brightness** gives each star a random brightness from 30% to 100%. The custom pattern previews density, palette, brightness range, and twinkle speed before you open it full-screen. Each starfield picks unused pixels at random until about half have been used, then shuffles the rest and goes black once all stars have gone out. Press Back on the Siri Remote to exit the full-screen pattern.
 
@@ -71,3 +73,11 @@ See the [licences](Licences/README.md) and [dependency distribution requirements
 Connection and browsing errors translate SMB/POSIX codes, HTTP statuses, and URLSession network codes into guidance, with numeric codes retained for diagnostics. Missing locations and access failures do not imply a specific server-side cause. Failed navigation keeps the previous directory visible.
 The connection error screen shows the validated connection URL and, when available, the SMB share. Default ports are implicit.
 Connection opening retries eligible network failures once before showing an error. After a failure, use Retry or reopen the saved connection to try again.
+
+### Testing the update check
+
+Build the current source with an `xcodebuild` override for `MARKETING_VERSION` below the version returned by GitHub’s [latest-release endpoint](https://api.github.com/repos/jonpurdy/boramin/releases/latest). Launch the build and verify that the alert names both versions. Dismiss it and relaunch to verify it stays dismissed. Build again with a version equal to or newer than the GitHub release and verify that no alert appears. The build-time override lets you test against the existing release without changing the checked-in version.
+
+### Local TestFlight archives
+
+Run `python3 tools/prepare_testflight.py ios --organizer --build-number 21` to create a signed Release archive in Xcode Organizer’s default Archives folder. Substitute `tvos` or `macos` for the corresponding app, and use an available build number for the release. Add `--export` to also save a local distribution under `build/TestFlight/<platform>/Export/`. The script leaves uploading to you.

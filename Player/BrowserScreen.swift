@@ -92,7 +92,7 @@ struct BrowserScreen: View {
 
     private enum FolderScrollAnchor { case heading }
     private enum SettingsDestination: Hashable {
-        case developer, navigationStyle, homeScreen, listSort, oledDimming, subtitleSize, testPatterns, statusLight, feedback, licences
+        case developer, navigationStyle, homeScreen, listSort, oledDimming, subtitleSize, testPatterns, statusLight, repeatMode, feedback, licences
     }
     private enum SettingsHelp: Hashable {
         case iCloud, oledMode, filenameExpansion, scaleAllText
@@ -120,6 +120,7 @@ struct BrowserScreen: View {
     @AppStorage("displayAllFiles") private var displayAllFiles = false
     @AppStorage("showVideoThumbnails") private var showVideoThumbnails = false
     @AppStorage("showDebugInfo") private var showDebugInfo = false
+    @AppStorage(PlaybackRepeatMode.preferenceKey) private var repeatMode = PlaybackRepeatMode.off
     @AppStorage(PlaybackStatusLightMode.preferenceKey) private var statusLightMode = PlaybackStatusLightMode.legacyDefault
     #if os(tvOS)
     @AppStorage(FolderSortOrder.key) private var folderSortOrder = FolderSortOrder.filenameAscending
@@ -250,6 +251,7 @@ struct BrowserScreen: View {
         }
         #endif
         .background(Color.browserBackground.ignoresSafeArea())
+        .modifier(AppUpdateAlert(canPresent: scenePhase == .active && !isPlaying && !browsingBusy))
         .disabled(browser.busy)
         .task {
             #if os(tvOS)
@@ -495,6 +497,13 @@ struct BrowserScreen: View {
                 SubtitleSizePicker(showsManualCheckmark: false)
             }
         case .testPatterns: testPatternSettings
+        case .repeatMode:
+            settingsChoices(PlaybackRepeatMode.title) {
+                PlaybackRepeatPicker(selection: Binding(get: { repeatMode }, set: { mode in
+                    repeatMode = mode
+                    if settingsPath.last == .repeatMode { settingsPath.removeLast() }
+                }))
+            }
         case .statusLight:
             settingsChoices(PlaybackStatusLightMode.title) {
                 ForEach(PlaybackStatusLightMode.allCases, id: \.self) { mode in
@@ -752,7 +761,7 @@ struct BrowserScreen: View {
                             ForEach(entries) { entry in
                                 Button {
                                     if entry.directory { openDirectory(entry.path, from: destination, browser: browser) }
-                                    else if entry.playable { browser.play(entry) }
+                                    else if entry.playable { browser.play(entry, orderedEntries: entries) }
                                 } label: {
                                     let thumbnailFile = showVideoThumbnails && isActive ? browser.thumbnailFile(for: entry) : nil
                                     mediaRow(symbol: entry.directory ? "folder" : "film", name: entry.name, progress: entry.progress,
@@ -867,6 +876,7 @@ struct BrowserScreen: View {
             }
             Section {
                 Toggle("Display all files", isOn: $displayAllFiles)
+                PlaybackRepeatPicker(selection: $repeatMode)
             }
             Section {
                 SubtitleSizeSetting()
@@ -924,6 +934,7 @@ struct BrowserScreen: View {
             Divider().accessibilityHidden(true)
             Section {
                 Toggle("Display all files", isOn: $displayAllFiles)
+                settingsChoiceRow(PlaybackRepeatMode.title, value: repeatMode.rawValue, destination: .repeatMode)
             }
             Divider().accessibilityHidden(true)
             Section {
