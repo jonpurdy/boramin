@@ -10,16 +10,16 @@ acknowledgements and this index synchronized when updating dependency sources.
 
 | Component | Version / source | Licence files |
 | --- | --- | --- |
-| AetherEngine | [814fef14d394c13c378869dc5c13963af8be9a0d](https://github.com/superuser404notfound/AetherEngine/tree/814fef14d394c13c378869dc5c13963af8be9a0d) | [LGPL v3 with Apple Store / DRM exception](AetherEngine-LICENSE.txt), [incorporated GPL v3](GPL-3.0.txt) |
+| AetherEngine | [7.79.1](https://github.com/superuser404notfound/AetherEngine/tree/1695b352f177ee58af8c93fb675cabc421724ced) | [LGPL v3 with Apple Store / DRM exception](AetherEngine-LICENSE.txt), [incorporated GPL v3](GPL-3.0.txt) |
 | FFmpeg, private BoraMinMedia framework | [8.0.1](https://ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz) | [LGPL 2.1](FFmpeg-LICENSE.txt) |
-| FFmpegBuild, including its FFmpeg build | [3.9.0](https://github.com/superuser404notfound/FFmpegBuild/tree/3b398c8f6340fe5fb4a7cb9a2a211a16677171e0), FFmpeg n8.1.3 with upstream build-package patches | [LGPL 2.1](FFmpegBuild-LICENSE.txt) |
-| dav1d, via FFmpegBuild | [1.5.4](https://code.videolan.org/videolan/dav1d/-/tree/1.5.4) | [BSD-2-Clause](dav1d.BSD-2-Clause.txt) |
+| FFmpegBuild, including its FFmpeg build | [4.0.1](https://github.com/superuser404notfound/FFmpegBuild/tree/801347951e2703a158cca2b53caf1539af259bd8), FFmpeg n9.1 with upstream build-package patches | [LGPL 2.1](FFmpegBuild-LICENSE.txt) |
+| dav1d, via FFmpegBuild | [1.5.5](https://code.videolan.org/videolan/dav1d/-/tree/1.5.5) | [BSD-2-Clause](dav1d.BSD-2-Clause.txt) |
 | zimg, via FFmpegBuild | [3.0.6](https://github.com/sekrit-twc/zimg/tree/release-3.0.6) | [WTFPL](zimg.WTFPL.txt) |
-| libzvbi, via FFmpegBuild | [0.2.45](https://github.com/zapping-vbi/zvbi/tree/v0.2.45), modified by FFmpegBuild | [LGPL 2.1](libzvbi-LGPL-2.1.txt), [MIT notice for ure.c/ure.h](libzvbi-ure.MIT.txt) |
+| libzvbi, via FFmpegBuild | [0.2.46](https://github.com/zapping-vbi/zvbi/tree/v0.2.46), modified by FFmpegBuild | [LGPL 2.1](libzvbi-LGPL-2.1.txt), [MIT notice for ure.c/ure.h](libzvbi-ure.MIT.txt) |
 | AMSMB2 | [4.0.3 / 1726aaaf7adf63d7d1d2a0c5d1b0e635028215c0](https://github.com/amosavian/AMSMB2/tree/1726aaaf7adf63d7d1d2a0c5d1b0e635028215c0) | [Upstream repository licence](AMSMB2-LICENSE.txt), [source copyright notices](SMB-source-notices.txt) |
 | libsmb2 | [aff9fa6ba9f41cfd3c15d184554601ec3f6d8d03](https://github.com/sahlberg/libsmb2/tree/aff9fa6ba9f41cfd3c15d184554601ec3f6d8d03) | [Component licensing notice](libsmb2-COPYING.txt), [LGPL 2.1](libsmb2-LGPL-2.1.txt), [source copyright notices](SMB-source-notices.txt) |
-| LibDovi packaging | [2.1.0](https://github.com/superuser404notfound/LibDovi/tree/0d7cce1d6836a30d13a3a2326e50a153af53f014) | [MIT](LibDovi-LICENSE.txt) |
-| dolby_vision / libdovi, via LibDovi | [dovi_tool](https://github.com/quietvoid/dovi_tool), as packaged by LibDovi 2.1.0 | [MIT option](dolby_vision-LICENSE.txt) |
+| LibDovi packaging | [2.2.0](https://github.com/superuser404notfound/LibDovi/tree/caff700968700467c089a3f38c8b4180620518b5) | [MIT](LibDovi-LICENSE.txt) |
+| dolby_vision / libdovi, via LibDovi | [dovi_tool](https://github.com/quietvoid/dovi_tool), as packaged by LibDovi 2.2.0 | [MIT option](dolby_vision-LICENSE.txt) |
 | SwiftAssRenderer | [1.3.1](https://github.com/mihai8804858/swift-ass-renderer/tree/28919f6b5ddd896d327b0283f8d97624902236e6) | [MIT](SwiftAssRenderer-LICENSE.txt) |
 | SwiftLibass | [1.4.0](https://github.com/mihai8804858/swift-libass/tree/6513c488e377a26c06db327fb2acfc2653a041d5) | [MIT](SwiftLibass-LICENSE.txt) |
 | libass | [0.17.3](https://github.com/libass/libass/tree/0.17.3) | [ISC](libass-COPYING.txt) |
@@ -51,7 +51,7 @@ the separate BSD licence mentioned in its `COPYING` notice applies to examples.
 FFmpegBuild removes libzvbi's GPL-only files and supplies LGPL stubs. Its FFmpeg
 and libzvbi modifications are documented in the pinned package's `build.sh`.
 The `ure.c` notice supplied by that package refers to 0.2.44; it is preserved
-verbatim as supplied with the 0.2.45 binary build.
+verbatim as supplied with the 0.2.46 binary build.
 
 ## Maintenance and distribution
 

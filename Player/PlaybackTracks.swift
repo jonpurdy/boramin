@@ -6,7 +6,7 @@ import AetherEngine
 /// One source-track model for the app's sheet/popover and tvOS transport menu.
 /// AVKit still owns video, transport, seeking and its built-in media groups.
 @MainActor final class PlaybackTracks: ObservableObject {
-    struct Audio: Identifiable {
+    struct Audio: Identifiable, Equatable {
         let id: Int
         let name: String
         let supported: Bool
@@ -188,6 +188,23 @@ import AetherEngine
     }
 
     #if canImport(UIKit)
+    struct TransportMenuState: Equatable {
+        var audio: [Audio] = []
+        var selectedAudio: Int?
+        var subtitles: [ExternalSubtitles.Option] = []
+        var selectedSubtitle: String?
+    }
+
+    var transportMenuState: TransportMenuState {
+        let shownSubtitles = hasAppSubtitleChoices ? subtitleOptions : []
+        return TransportMenuState(
+            audio: audio,
+            selectedAudio: audio.first { $0.id == selectedAudio }?.id,
+            subtitles: shownSubtitles,
+            selectedSubtitle: shownSubtitles.first { $0.id == subtitles.selection }?.id
+        )
+    }
+
     var menuChanges: AnyPublisher<Void, Never> {
         Publishers.CombineLatest4($audio, $selectedAudio, subtitles.$embedded, subtitles.$selection)
             .map { _ in () }.eraseToAnyPublisher()
@@ -299,6 +316,7 @@ struct PlaybackStatusLightPicker: View {
     }
 }
 
+#if !os(tvOS)
 struct PlaybackMenuButtons: View {
     @ObservedObject var tracks: PlaybackTracks
     @AppStorage("showDebugInfo") private var showDebugInfo = false
@@ -309,15 +327,15 @@ struct PlaybackMenuButtons: View {
     var body: some View {
         HStack {
             PlaybackTracksButton(tracks: tracks, supplementalOnly: true)
-            #if !os(tvOS)
             PlaybackSettingsMenu(mediaID: mediaID, onRouteChanged: onRouteChanged)
                 .equatable()
-            #endif
         }
         .onChange(of: showDebugInfo) { _, _ in onDebugSettingsChanged() }
         .onChange(of: statusLightMode) { _, _ in onDebugSettingsChanged() }
     }
 }
+
+#endif
 
 struct PlaybackRepeatPicker: View {
     @Binding var selection: PlaybackRepeatMode
@@ -331,12 +349,10 @@ struct PlaybackRepeatPicker: View {
     }
 }
 
+#if !os(tvOS)
 /// Keep the native menu stable while the surrounding player publishes position and track updates.
 struct PlaybackSettingsMenu: View, Equatable {
     let mediaID: UUID
-    #if os(tvOS)
-    let playbackFocus: FocusState<TVPlaybackFocus?>.Binding
-    #endif
     let onRouteChanged: () -> Void
     @AppStorage(PlaybackRepeatMode.preferenceKey) private var repeatMode = PlaybackRepeatMode.off
     @AppStorage("showDebugInfo") private var showDebug = false
@@ -348,7 +364,7 @@ struct PlaybackSettingsMenu: View, Equatable {
 
     var body: some View {
         Menu {
-            #if os(iOS) || os(tvOS)
+            #if os(iOS)
             Menu(PlaybackRepeatMode.title) {
                 ForEach(PlaybackRepeatMode.allCases, id: \.self) { mode in
                     Button {
@@ -369,39 +385,12 @@ struct PlaybackSettingsMenu: View, Equatable {
             AVPlayerPreferenceToggle(onChange: onRouteChanged)
             SubtitleSizeMenu()
             Toggle("Show Debug Info", isOn: $showDebug)
-            #if os(tvOS)
-            Menu(PlaybackStatusLightMode.title) {
-                ForEach(PlaybackStatusLightMode.allCases, id: \.self) { mode in
-                    Button {
-                        statusLightMode = mode
-                    } label: {
-                        if mode == statusLightMode {
-                            Label(mode.rawValue, systemImage: "checkmark")
-                        } else {
-                            Text(mode.rawValue)
-                        }
-                    }
-                    .menuActionDismissBehavior(.enabled)
-                }
-            }
-            #else
             PlaybackStatusLightPicker(selection: $statusLightMode)
-            #endif
         } label: {
-            #if os(tvOS)
-            TVPlaybackMenuIcon(title: "Settings", symbol: "gearshape")
-            #else
             Label("Settings", systemImage: "gearshape").labelStyle(.iconOnly)
-            #endif
         }
         .menuOrder(.fixed)
-        #if os(tvOS)
-        .menuStyle(.button)
-        .buttonStyle(.borderless)
-        .foregroundStyle(.primary)
-        .focusEffectDisabled()
-        .focused(playbackFocus, equals: .settings)
-        #elseif os(macOS)
+        #if os(macOS)
         .menuIndicator(.hidden)
         .fixedSize()
         #endif
@@ -409,48 +398,12 @@ struct PlaybackSettingsMenu: View, Equatable {
     }
 }
 
-#if os(tvOS)
-enum TVPlaybackFocus: Hashable {
-    case surface, timeline, audio, subtitles, settings
-
-    var isTransportAction: Bool {
-        self == .audio || self == .subtitles || self == .settings
-    }
-}
-
-struct TVPlaybackMenuIcon: View {
-    let title: String
-    let symbol: String
-    @Environment(\.isFocused) private var isFocused
-
-    var body: some View {
-        Label(title, systemImage: symbol)
-            .labelStyle(.iconOnly)
-            .font(.system(size: 28, weight: .medium))
-            .foregroundStyle(isFocused ? Color.black : Color.white)
-            .frame(width: 60, height: 60)
-            .background(Color(white: isFocused ? 0.9 : 0.15), in: Circle())
-            .contentShape(Circle())
-    }
-}
-#endif
-
 struct PlaybackTracksButton: View {
     @ObservedObject var tracks: PlaybackTracks
-    #if !os(tvOS)
     @State private var presented: TrackMenu?
-    #endif
     var supplementalOnly = false
-    #if os(tvOS)
-    var playbackFocus: FocusState<TVPlaybackFocus?>.Binding?
-    var onTrackSelected: () -> Void = {}
-    #else
     var onPresentationChanged: (Bool) -> Void = { _ in }
-    #endif
     var body: some View {
-        #if os(tvOS)
-        TVPlaybackTrackMenus(tracks: tracks, playbackFocus: playbackFocus, onTrackSelected: onTrackSelected).equatable()
-        #else
         HStack {
             if supplementalOnly ? tracks.hasSourceAudioChoices : !tracks.audio.isEmpty { trackButton(.audio) }
             if !supplementalOnly || tracks.hasAppSubtitleChoices { trackButton(.subtitles) }
@@ -465,10 +418,8 @@ struct PlaybackTracksButton: View {
         }
         #endif
         .onChange(of: presented != nil) { _, visible in onPresentationChanged(visible) }
-        #endif
     }
 
-    #if !os(tvOS)
     private func trackButton(_ menu: TrackMenu) -> some View {
         Button { presented = menu } label: {
             Label(menu.rawValue, systemImage: menu.symbol).labelStyle(.iconOnly)
@@ -482,105 +433,145 @@ struct PlaybackTracksButton: View {
         }
         #endif
     }
-    #endif
 }
+#endif
 
 #if os(tvOS)
-/// Keep the presented menus stable while playback position or subtitle pixels update.
-private struct TVPlaybackTrackMenus: View, Equatable {
-    private struct Row<ID: Hashable>: Identifiable, Equatable {
-        let id: ID
-        let title: String
-        let selected: Bool
-        var supported = true
+enum TVPlaybackFocus: Hashable {
+    case surface, timeline, audio, subtitles, settings
+
+    var isTransportAction: Bool {
+        self == .audio || self == .subtitles || self == .settings
     }
+}
 
-    private let tracks: PlaybackTracks
-    private let playbackFocus: FocusState<TVPlaybackFocus?>.Binding?
-    private let hasPlaybackFocusBinding: Bool
-    private let onTrackSelected: () -> Void
-    private let audio: [Row<Int>]
-    private let subtitles: [Row<String>]
-
-    init(tracks: PlaybackTracks, playbackFocus: FocusState<TVPlaybackFocus?>.Binding?,
-         onTrackSelected: @escaping () -> Void) {
-        self.tracks = tracks
-        self.onTrackSelected = onTrackSelected
-        self.playbackFocus = playbackFocus
-        hasPlaybackFocusBinding = playbackFocus != nil
-        audio = tracks.audio.map {
-            Row(id: $0.id, title: $0.name, selected: tracks.selectedAudio == $0.id, supported: $0.supported)
-        }
-        subtitles = tracks.subtitleOptions.map {
-            Row(id: $0.id, title: $0.name, selected: tracks.subtitles.selection == $0.id)
+@MainActor func tvPlaybackSettingsItems(lightOptions: UIMenu.Options = .singleSelection,
+                                        onRouteChanged: @escaping () -> Void,
+                                        onDebugSettingsChanged: @escaping () -> Void = {}) -> [UIMenuElement] {
+    let route = UIAction(title: PlaybackRoute.avPlayerSettingTitle,
+                         state: PlaybackRoute.prefersAVPlayer ? .on : .off) { _ in
+        PlaybackRoute.prefersAVPlayer.toggle()
+        onRouteChanged()
+    }
+    let appearance = SubtitleAppearance.shared
+    let sizes = SubtitleAppearance.sizes.map { size in
+        UIAction(title: "\(size)%", state: appearance.scaling.percent == size ? .on : .off) { _ in
+            appearance.select(size)
         }
     }
+    let subtitleSize = UIMenu(title: SubtitleAppearance.sizeSettingTitle, children: sizes)
+    let debug = UIAction(title: "Show Debug Info", identifier: UIAction.Identifier("boramin.debug"),
+                         state: UserDefaults.standard.bool(forKey: "showDebugInfo") ? .on : .off) { _ in
+        let enabled = !UserDefaults.standard.bool(forKey: "showDebugInfo")
+        UserDefaults.standard.set(enabled, forKey: "showDebugInfo")
+        onDebugSettingsChanged()
+    }
+    let repeatMode = PlaybackRepeatMode.current
+    let repeatChoices = PlaybackRepeatMode.allCases.map { mode in
+        UIAction(title: mode.rawValue, state: repeatMode == mode ? .on : .off) { _ in
+            PlaybackRepeatMode.current = mode
+        }
+    }
+    let repeatMenu = UIMenu(title: PlaybackRepeatMode.title, options: .singleSelection, children: repeatChoices)
+    let lightMode = PlaybackStatusLightMode.current
+    let lightChoices = PlaybackStatusLightMode.allCases.map { mode in
+        UIAction(title: mode.rawValue, state: lightMode == mode ? .on : .off) { _ in
+            PlaybackStatusLightMode.current = mode
+            onDebugSettingsChanged()
+        }
+    }
+    let light = UIMenu(title: PlaybackStatusLightMode.title, options: lightOptions,
+                       children: lightChoices)
+    return [repeatMenu, route, subtitleSize, debug, light]
+}
 
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.tracks === rhs.tracks && lhs.hasPlaybackFocusBinding == rhs.hasPlaybackFocusBinding
-            && lhs.audio == rhs.audio && lhs.subtitles == rhs.subtitles
+/// A native menu button that reports presentation and dismissal, including Back dismissal.
+struct TVPlaybackMenuButton: UIViewRepresentable {
+    let title: String
+    let symbol: String
+    let wantsFocus: Bool
+    let items: () -> [UIMenuElement]
+    let onFocus: () -> Void
+    let onPresentationChanged: (Bool) -> Void
+
+    func makeUIView(context: Context) -> MenuButton {
+        let button = MenuButton(type: .custom)
+        button.accessibilityLabel = title
+        button.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .medium)), for: .normal)
+        button.layer.cornerRadius = 30
+        button.updateColors()
+        let deferred = UIDeferredMenuElement.uncached { [weak button] complete in
+            complete(button?.items?() ?? [])
+        }
+        button.menu = UIMenu(children: [deferred])
+        button.showsMenuAsPrimaryAction = true
+        return button
     }
 
-    var body: some View {
-        HStack(spacing: 8) {
-            if !audio.isEmpty {
-                focusedMenu(.audio) {
-                    Menu {
-                        ForEach(audio) { row in
-                            Button {
-                                tracks.selectAudio(row.id)
-                                onTrackSelected()
-                            } label: { trackLabel(row) }
-                                .disabled(!row.supported)
-                        }
-                    } label: {
-                        menuIcon("Audio", symbol: "speaker.wave.2")
-                    }
-                    .accessibilityLabel("Audio")
-                }
+    func updateUIView(_ button: MenuButton, context: Context) {
+        button.items = items
+        button.onFocus = onFocus
+        button.onPresentationChanged = onPresentationChanged
+        guard button.wantsFocus != wantsFocus else { return }
+        button.wantsFocus = wantsFocus
+        if wantsFocus {
+            DispatchQueue.main.async { [weak button] in
+                guard let button, button.wantsFocus, !button.isFocused,
+                      !button.menuPresented, let focusSystem = UIFocusSystem.focusSystem(for: button) else { return }
+                focusSystem.requestFocusUpdate(to: button)
+                focusSystem.updateFocusIfNeeded()
             }
-            focusedMenu(.subtitles) {
-                Menu {
-                    ForEach(subtitles) { row in
-                        Button {
-                            tracks.subtitles.select(row.id)
-                            onTrackSelected()
-                        } label: { trackLabel(row) }
-                    }
-                } label: {
-                    menuIcon("Subtitles", symbol: "captions.bubble")
-                }
-                .accessibilityLabel("Subtitles")
+        }
+    }
+
+    static func dismantleUIView(_ button: MenuButton, coordinator: ()) {
+        if button.menuPresented, let callback = button.onPresentationChanged {
+            DispatchQueue.main.async { callback(false) }
+        }
+        button.onPresentationChanged = nil
+    }
+
+    final class MenuButton: UIButton {
+        var items: (() -> [UIMenuElement])?
+        var onFocus: (() -> Void)?
+        var onPresentationChanged: ((Bool) -> Void)?
+        var wantsFocus = false
+        override var canBecomeFocused: Bool { isEnabled && !isHidden }
+        private(set) var menuPresented = false
+
+        private func reportPresentation(_ presented: Bool) {
+            guard menuPresented != presented else { return }
+            menuPresented = presented
+            onPresentationChanged?(presented)
+        }
+
+        func updateColors() {
+            tintColor = isFocused ? .black : .white
+            backgroundColor = UIColor(white: isFocused ? 0.9 : 0.15, alpha: 1)
+        }
+
+        override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
+            super.didUpdateFocus(in: context, with: coordinator)
+            coordinator.addCoordinatedAnimations { self.updateColors() }
+            if context.nextFocusedItem === self { onFocus?() }
+        }
+
+        override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                             willDisplayMenuFor configuration: UIContextMenuConfiguration,
+                                             animator: (any UIContextMenuInteractionAnimating)?) {
+            super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
+            reportPresentation(true)
+        }
+
+        override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                             willEndFor configuration: UIContextMenuConfiguration,
+                                             animator: (any UIContextMenuInteractionAnimating)?) {
+            super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+            if let animator {
+                animator.addCompletion { [weak self] in self?.reportPresentation(false) }
+            } else {
+                reportPresentation(false)
             }
-        }
-    }
-
-    @ViewBuilder private func focusedMenu<Content: View>(_ target: TVPlaybackFocus,
-                                                        @ViewBuilder content: () -> Content) -> some View {
-        if let playbackFocus {
-            content()
-                .menuStyle(.button)
-                .buttonStyle(.borderless)
-                .foregroundStyle(.primary)
-                .focusEffectDisabled()
-                .focused(playbackFocus, equals: target)
-        } else {
-            content()
-        }
-    }
-
-    @ViewBuilder private func menuIcon(_ title: String, symbol: String) -> some View {
-        if hasPlaybackFocusBinding {
-            TVPlaybackMenuIcon(title: title, symbol: symbol)
-        } else {
-            Label(title, systemImage: symbol).labelStyle(.iconOnly)
-        }
-    }
-
-    private func trackLabel<ID>(_ row: Row<ID>) -> some View {
-        HStack {
-            Text(row.title)
-            if row.selected { Image(systemName: "checkmark") }
         }
     }
 }

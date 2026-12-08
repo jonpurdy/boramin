@@ -1,12 +1,16 @@
 import Foundation
+import Security
 
 /// HTTP directory browsing and byte transport. No playback or UI responsibilities.
 final class HTTPFileService: @unchecked Sendable {
     let baseURL: URL
+    let allowsUntrustedCertificate: Bool
     private let network: BoundedHTTPClient
-    init(baseURL: URL, username: String, password: String) {
+    init(baseURL: URL, username: String, password: String, allowsUntrustedCertificate: Bool = false) {
         self.baseURL = baseURL
-        network = BoundedHTTPClient(baseURL: baseURL, username: username, password: password)
+        self.allowsUntrustedCertificate = baseURL.scheme == "https" && allowsUntrustedCertificate
+        network = BoundedHTTPClient(baseURL: baseURL, username: username, password: password,
+                                    allowsUntrustedCertificate: self.allowsUntrustedCertificate)
     }
     func close() { network.close() }
     deinit { network.close() }
@@ -170,11 +174,13 @@ private final class BoundedHTTPClient: NSObject, URLSessionDataDelegate, @unchec
     private let baseURL: URL
     private let username: String
     private let password: String
+    private let allowsUntrustedCertificate: Bool
     private let lock = NSLock()
     private var transfers: [Int: Transfer] = [:]
     private var session: URLSession!
-    init(baseURL: URL, username: String, password: String) {
+    init(baseURL: URL, username: String, password: String, allowsUntrustedCertificate: Bool) {
         self.baseURL = baseURL; self.username = username; self.password = password
+        self.allowsUntrustedCertificate = allowsUntrustedCertificate
         super.init()
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil; config.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -218,7 +224,8 @@ private final class BoundedHTTPClient: NSObject, URLSessionDataDelegate, @unchec
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         lock.lock(); defer { lock.unlock() }
-        guard let transfer = transfers[dataTask.taskIdentifier], let response = response as? HTTPURLResponse else { completionHandler(.cancel); return }
+        guard let transfer = transfers[dataTask.taskIdentifier], transfer.error == nil,
+              let response = response as? HTTPURLResponse else { completionHandler(.cancel); return }
         do {
             try transfer.policy.validate(response)
             transfer.response = response; completionHandler(.allow)
@@ -256,5 +263,36 @@ private final class BoundedHTTPClient: NSObject, URLSessionDataDelegate, @unchec
         }
         var next = original; next.url = url
         completionHandler(next)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let space = challenge.protectionSpace
+        guard allowsUntrustedCertificate, space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              space.host.caseInsensitiveCompare(baseURL.host ?? "") == .orderedSame,
+              space.port == (baseURL.port ?? 443), let trust = space.serverTrust else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        if SecTrustEvaluateWithError(trust, nil) {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+        // Allow the presented leaf as an anchor only for this connection.
+        // URLSession's SSL policy still checks the hostname and validity dates.
+        guard let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first,
+              SecTrustSetAnchorCertificates(trust, [leaf] as CFArray) == errSecSuccess,
+              SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
+              SecTrustEvaluateWithError(trust, nil) else {
+            rejectCertificate(task, message: "The certificate is invalid for this HTTPS connection. Check its hostname and validity dates.")
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+
+    private func rejectCertificate(_ task: URLSessionTask, message: String) {
+        lock.lock(); defer { lock.unlock() }
+        transfers[task.taskIdentifier]?.error = PlayerError(message)
     }
 }

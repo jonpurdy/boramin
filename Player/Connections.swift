@@ -320,6 +320,7 @@ private struct ConnectionDraft: Identifiable {
     var path = ""
     var port = String(ConnectionScheme.smb.defaultPort)
     var httpScheme: ConnectionScheme = .https
+    var allowsUntrustedCertificate = false
     var username = ""
     var password = ""
     var domain = ""
@@ -342,6 +343,7 @@ private struct ConnectionDraft: Identifiable {
                 port = String(parts.port ?? scheme.defaultPort)
             }
             username = connection.username; domain = connection.domain; share = connection.share
+            allowsUntrustedCertificate = connection.allowsUntrustedCertificate
             password = ConnectionPreferences.shared.password(connectionID: connection.id) ?? ""
             existing = true
         }
@@ -370,10 +372,13 @@ private struct ConnectionEditor: View {
             #endif
         }
         .onChange(of: draft.scheme) { previous, current in
+            draft.allowsUntrustedCertificate = false
             if draft.port.isEmpty || draft.port == String(previous.defaultPort) {
                 draft.port = String(current.defaultPort)
             }
         }
+        .onChange(of: draft.address) { _, _ in draft.allowsUntrustedCertificate = false }
+        .onChange(of: draft.port) { _, _ in draft.allowsUntrustedCertificate = false }
         #if os(macOS)
         .formStyle(.grouped)
         .frame(width: 520, height: 520)
@@ -435,6 +440,13 @@ private struct ConnectionEditor: View {
         #endif
         if draft.kind == .http {
             textField("Path (optional)", text: $draft.path)
+        }
+        if draft.scheme == .https {
+            Toggle("Allow Untrusted Certificate", isOn: $draft.allowsUntrustedCertificate)
+            if draft.allowsUntrustedCertificate {
+                Text("This setting syncs with the connection through iCloud. An impersonating server could receive your password or media requests.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         textField("Username (optional)", text: $draft.username)
         let passwordTitle: LocalizedStringKey = "Password (optional)"
@@ -502,7 +514,8 @@ private struct ConnectionEditor: View {
         do {
             try ConnectionPreferences.shared.save(server: url, username: draft.username, domain: draft.domain,
                 share: draft.share, password: draft.password, id: draft.id,
-                name: draft.name.trimmingCharacters(in: .whitespacesAndNewlines), select: false, kind: draft.kind)
+                name: draft.name.trimmingCharacters(in: .whitespacesAndNewlines), select: false, kind: draft.kind,
+                allowsUntrustedCertificate: draft.allowsUntrustedCertificate)
             dismiss()
         } catch { self.error = error.localizedDescription }
     }
@@ -568,12 +581,11 @@ extension PlaybackFile {
 }
 
 extension PlaybackFile {
-    @MainActor func listPlaybackDetails(duration: Double) -> String {
+    @MainActor fileprivate func listPlaybackEntry(duration: Double) -> BrowserEntry {
         let key = MediaMetadataCache.key(server: URL(string: server)!, connectionID: connectionID, share: share, path: path, size: size)
         // Watching probes only visible uncached rows, then reuses this device-local metadata.
         let record = MediaMetadataCache.shared.value(for: key)
         return BrowserEntry(name: name, path: path, directory: false, size: size, duration: duration, codecs: record?.codecs)
-            .playbackDetails
     }
 }
 
@@ -593,13 +605,38 @@ struct WatchingSectionPicker: View {
     }
 }
 
+struct FilePlaybackDetails: View {
+    let entry: BrowserEntry
+    #if os(tvOS)
+    @AppStorage("showVideoThumbnails") private var showVideoThumbnails = false
+    #endif
+
+    var body: some View {
+        #if os(tvOS)
+        // Thumbnail rows have room for two lines; keep compact rows on one line.
+        if showVideoThumbnails {
+            VStack(alignment: .trailing, spacing: 4) {
+                if let codecs = entry.codecs?.listText {
+                    Text(codecs)
+                }
+                Text(entry.sizeAndDuration)
+            }
+        } else {
+            Text(entry.playbackDetails)
+        }
+        #else
+        Text(entry.playbackDetails)
+        #endif
+    }
+}
+
 struct WatchingPlaybackDetails: View {
     let file: PlaybackFile
     let duration: Double
     @ObservedObject var browser: Browser
     @ObservedObject private var cache = MediaMetadataCache.shared
     var body: some View {
-        Text(file.listPlaybackDetails(duration: duration))
+        FilePlaybackDetails(entry: file.listPlaybackEntry(duration: duration))
             .task(id: file.key + (file.connectionID ?? "") + (browser.busy || browser.playing != nil ? "suspended" : "visible")) {
                 await browser.loadWatchingMetadata(file)
             }

@@ -204,6 +204,7 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         oledMode && userPaused && !scrubbing && engine.state == .paused && scenePhase == .active
     }
     @FocusState private var playbackFocus: TVPlaybackFocus?
+    @State private var presentedPlaybackMenu: TVPlaybackFocus?
     #endif
     @State private var controlsVisible = true
     @State private var lastInteraction = Date()
@@ -213,8 +214,7 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
     @State private var scrubImageRequest: ScrubRequest?
     private var canAutoHideControls: Bool {
         #if os(tvOS)
-        // Native menu controls can take focus without updating this SwiftUI binding.
-        playbackFocus != .settings
+        presentedPlaybackMenu == nil
         #else
         !tracksPresented
         #endif
@@ -342,7 +342,7 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         .task(id: controlsHideDeadline) { [deadline = controlsHideDeadline] in
             guard let deadline else { return }
             do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) } catch { return }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, controlsHideDeadline == deadline else { return }
             controlsVisible = false
         }
         .onChange(of: engine.state, initial: true) { _, state in
@@ -448,6 +448,7 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
             restartPausedOLEDDimming()
         }
         .onExitCommand {
+            guard presentedPlaybackMenu == nil else { return }
             pendingScanDirection = nil
             restartPausedOLEDDimming()
             if scrubbing { finishTVScrub(commit: false); return }
@@ -559,8 +560,10 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
                 Spacer()
                 trackAndSettingsButtons
             }
+            .focusSection()
             .onMoveCommand { direction in
-                guard direction == .down, playbackFocus?.isTransportAction == true else { return }
+                guard presentedPlaybackMenu == nil, direction == .down,
+                      playbackFocus?.isTransportAction == true else { return }
                 playbackFocus = .timeline
                 activity()
             }
@@ -578,6 +581,23 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
                 .allowsHitTesting(false)
         }
     }
+
+    private func tvMenuButton(_ focus: TVPlaybackFocus, title: String, symbol: String,
+                              items: @escaping () -> [UIMenuElement]) -> some View {
+        TVPlaybackMenuButton(title: title, symbol: symbol, wantsFocus: playbackFocus == focus, items: items,
+                             onFocus: { playbackFocus = focus }) { presented in
+            if presented {
+                presentedPlaybackMenu = focus
+                activity()
+            } else if presentedPlaybackMenu == focus {
+                // Start a fresh interval after closing, even when focus stays on the button.
+                lastInteraction = Date()
+                presentedPlaybackMenu = nil
+            }
+        }
+        .frame(width: 60, height: 60)
+        .focusEffectDisabled()
+    }
     #endif
 
     private var trackAndSettingsButtons: some View {
@@ -588,20 +608,22 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         #endif
         return HStack(spacing: spacing) {
             #if os(tvOS)
-            PlaybackTracksButton(tracks: tracks, playbackFocus: $playbackFocus) {
-                activity()
+            if !tracks.audio.isEmpty {
+                tvMenuButton(.audio, title: "Audio", symbol: "speaker.wave.2") {
+                    tracks.trackMenus(includeSubtitles: false).first?.children ?? []
+                }
+            }
+            tvMenuButton(.subtitles, title: "Subtitles", symbol: "captions.bubble") {
+                tracks.trackMenus(includeSubtitles: true).last?.children ?? []
+            }
+            tvMenuButton(.settings, title: "Settings", symbol: "gearshape") {
+                tvPlaybackSettingsItems(onRouteChanged: reopenAfterRouteChange)
             }
             #else
             PlaybackTracksButton(tracks: tracks) { presented in
                 tracksPresented = presented
                 activity()
             }
-            #endif
-            #if os(tvOS)
-            PlaybackSettingsMenu(mediaID: model.media.id, playbackFocus: $playbackFocus,
-                                 onRouteChanged: reopenAfterRouteChange)
-                .equatable()
-            #else
             PlaybackSettingsMenu(mediaID: model.media.id, onRouteChanged: reopenAfterRouteChange)
                 .equatable()
             #endif

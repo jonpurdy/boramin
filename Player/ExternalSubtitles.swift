@@ -16,7 +16,7 @@ private let externalSubtitleLog = Logger(subsystem: BoraMinIdentity.bundleIdenti
         let ext: String
         let load: @Sendable (CancellationFlag) async throws -> Data
     }
-    struct Option: Identifiable { let id: String; let name: String }
+    struct Option: Identifiable, Equatable { let id: String; let name: String }
     let tracks: [Track]
     @Published private(set) var selection = "off"
     @Published private(set) var embedded: [Option] = []

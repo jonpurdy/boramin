@@ -129,7 +129,7 @@ struct LibrarySearchResult: Identifiable {
     private func scan(_ connection: SavedConnection, password: String, share: String?, path: String, term: String) async {
         func makeSession() throws -> RemoteSession {
             try RemoteSession.make(server: connection.server, username: connection.username,
-                                   domain: connection.domain, password: password)
+                                   domain: connection.domain, password: password, allowsUntrustedCertificate: connection.allowsUntrustedCertificate)
         }
 
         var shares = [share ?? connection.share]

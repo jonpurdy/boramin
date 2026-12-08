@@ -104,5 +104,17 @@ import CryptoKit
         precondition(ICloudSync.normalizedConnection(wrongDelete) == nil, "An unverifiable deletion must not delete another profile")
         precondition(ICloudSync.normalizedConnection(other) == other)
         print("PASS: valid UUID, same-host account/share and HTTP identities stay distinct; unknown identities and cross-profile deletions are rejected")
+
+        let httpsID = "https-exception"
+        let httpsServer = "https://remote.example.invalid:8443/media/"
+        let field = SavedConnection.untrustedCertificateOriginField
+        var enabled = record(httpsID, server: httpsServer, updated: 600)
+        enabled.fields[field] = "https://remote.example.invalid:8443"
+        let decoded = try JSONDecoder().decode(ICloudSync.Value.self, from: JSONEncoder().encode(enabled))
+        apply(decoded, to: store)
+        precondition(store.connection(id: httpsID)?.allowsUntrustedCertificate == true)
+        apply(record(httpsID, server: httpsServer, updated: 601), to: store)
+        precondition(store.connection(id: httpsID)?.allowsUntrustedCertificate == false)
+        print("PASS: the HTTPS exception survives the CloudKit payload and a later edit can disable it")
     }
 }

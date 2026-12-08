@@ -14,7 +14,7 @@ Playback-history writes identify the changed bookmark and any evictions. Sync ca
 
 The current UI stores multiple named connections, with server address, account, domain, optional share, and Keychain password. The main-screen Connections list opens saved servers, provides Edit Connection in the context menu, and adds connections with an empty form. Connections is no longer duplicated in Settings. Saving does not connect; SMB sessions open on demand and previous sessions close when switching within a browser. There is no polling of every saved server. A failed server/share remains saved and can be retried or edited independently.
 
-`serverProfiles.v1` retains existing profile keys as stable IDs; new UI connections use UUIDs. Server records carry the ID and name inside the existing encrypted payload, so no schema deployment is required. Passwords retain the existing server/port/account/domain Keychain identity and encrypted CloudKit password field. The selected connection is device-local; legacy `connection` cloud records are migration input only.
+`serverProfiles.v1` retains existing profile keys as stable IDs; new UI connections use UUIDs. Server records carry the ID and name inside the existing encrypted payload, so no schema deployment is required. Passwords retain the existing server/port/account/domain Keychain identity and encrypted CloudKit password field. The selected connection is device-local; legacy `connection` cloud records are migration input only. HTTPS profiles also sync the **Allow Untrusted Certificate** setting. The saved exception applies only to the HTTPS scheme, host, and port recorded with the profile.
 
 Favorites and Watching metadata carry an optional connection ID. Migration attaches IDs only when the account/location can be resolved without guessing; it preserves old favorite identities, bookmark keys, playback timestamps, and subtitle choices. Additive ID enrichment is queued to iCloud even for cached records. Editing a connection keeps its ID, allowing existing references to resolve the new address/account. Ambiguous legacy favorites report an error rather than borrowing an unrelated account. Re-favorite the path from the intended connection to disambiguate it.
 
@@ -102,3 +102,9 @@ Adding the user-management entitlement may change which local preferences contai
 ## Production deployment
 
 On October 22, 2026 the reviewed schema was deployed through CloudKit Console, without copying development records. Production shows `BoraMinUserData.payload` as Encrypted Bytes and `password` as Encrypted String. The local Mac App Store Connect export was verified to use Production CloudKit and production APNs. Normal development builds remain on Development. Use the [archive helper](../tools/prepare_testflight.py) for local distribution export. Verify Production CloudKit and push entitlements on the exported app.
+
+### Switching between development and TestFlight builds
+
+Development and Production have separate CloudKit records. An in-place switch between development and TestFlight builds with the same bundle ID can preserve the app’s local data. Both builds can then display the same Watching entries and playback positions from `UserDefaults`. The replacement build may also upload local data to its own CloudKit environment on a later sync.
+
+Matching Watching lists on one device show that local data may have carried over. To establish which environment holds a particular record, verify the build’s signed CloudKit environment entitlement and query that environment’s private `BoraMinUserData-v1` zone directly.

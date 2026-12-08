@@ -193,7 +193,11 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
         return error.domain == NSPOSIXErrorDomain && [EACCES, EPERM, EINVAL, ENOENT].contains(Int32(error.code))
     }
     private func establishConnection(preservingLocation: Bool = false, attempt: Int = 1) async throws {
-        let manager = try RemoteSession.make(server: host, username: username, domain: domain, password: password)
+        let saved = connectionID.flatMap { connections.connection(id: $0) }
+        let allowsUntrustedCertificate = saved?.server == ConnectionPreferences.connectionURL(host)?.absoluteString &&
+            saved?.allowsUntrustedCertificate == true
+        let manager = try RemoteSession.make(server: host, username: username, domain: domain, password: password,
+                                             allowsUntrustedCertificate: allowsUntrustedCertificate)
         // Build the new session before replacing a working one (including on failed edits).
         let targetShare = preservingLocation && !share.isEmpty ? share : directShare
         let targetPath = preservingLocation ? path : ""
@@ -280,7 +284,7 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
             guard let saved = connections.resolve(id: favorite.connectionID, server: favorite.server, share: favorite.share),
                   let url = URL(string: saved.server),
                   let manager = try? RemoteSession.make(server: url.absoluteString, username: saved.username, domain: saved.domain,
-                    password: connections.password(connectionID: saved.id) ?? "") else { throw PlayerError("This folder’s connection is unavailable. Check Connections in Settings.") }
+                    password: connections.password(connectionID: saved.id) ?? "", allowsUntrustedCertificate: saved.allowsUntrustedCertificate) else { throw PlayerError("This folder’s connection is unavailable. Check Connections in Settings.") }
             let contents: [BrowserEntry]
             do {
                 contents = try await readDirectory(favorite.path, shareName: favorite.share, manager: manager, connection: saved)
@@ -399,7 +403,7 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
               let saved = connections.resolve(id: location.connectionID, server: location.server, share: location.share),
               let url = URL(string: saved.server),
               let manager = try? RemoteSession.make(server: url.absoluteString, username: saved.username, domain: saved.domain,
-                    password: connections.password(connectionID: saved.id) ?? "", timeout: 5) else { return }
+                    password: connections.password(connectionID: saved.id) ?? "", timeout: 5, allowsUntrustedCertificate: saved.allowsUntrustedCertificate) else { return }
         _ = try? await readDirectory(location.path, shareName: location.share, manager: manager, connection: saved)
         await manager.disconnect()
     }
@@ -416,7 +420,7 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
                     username: file.username, domain: file.domain, share: file.share),
                   let url = URL(string: saved.server),
                   let manager = try? RemoteSession.make(server: url.absoluteString, username: saved.username, domain: saved.domain,
-                    password: connections.password(connectionID: saved.id) ?? "") else { throw PlayerError("This video’s connection is unavailable. Check Connections in Settings.") }
+                    password: connections.password(connectionID: saved.id) ?? "", allowsUntrustedCertificate: saved.allowsUntrustedCertificate) else { throw PlayerError("This video’s connection is unavailable. Check Connections in Settings.") }
             var adopted = false
             defer { if !adopted { manager.abort() } }
             try await manager.connectShare(name: file.share)
@@ -568,7 +572,7 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
         guard let saved = connections.resolve(id: file.connectionID, server: file.server, username: file.username, domain: file.domain, share: file.share),
               let url = URL(string: saved.server),
               let manager = try? RemoteSession.make(server: url.absoluteString, username: saved.username, domain: saved.domain,
-                    password: connections.password(connectionID: saved.id) ?? "", timeout: 5) else { return }
+                    password: connections.password(connectionID: saved.id) ?? "", timeout: 5, allowsUntrustedCertificate: saved.allowsUntrustedCertificate) else { return }
         let flag = CancellationFlag(), job = UUID()
         metadataJobs[job] = flag
         defer { metadataJobs.removeValue(forKey: job) }
@@ -583,7 +587,7 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
             throw PlayerError("The file’s connection is unavailable.")
         }
         let benchmark = try RemoteSession.make(server: session.url.absoluteString, username: username,
-                                               domain: domain, password: password)
+                                               domain: domain, password: password, allowsUntrustedCertificate: session.http?.allowsUntrustedCertificate ?? false)
         return try await RemoteSpeedTest.run(session: benchmark, share: share, path: entry.path, progress: progress)
     }
 
@@ -608,7 +612,7 @@ private let browserLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, cat
                     username: file.username, domain: file.domain, share: file.share),
                   let url = URL(string: saved.server),
                   let manager = try? RemoteSession.make(server: url.absoluteString, username: saved.username, domain: saved.domain,
-                    password: connections.password(connectionID: saved.id) ?? "") else { throw PlayerError("This video’s connection is unavailable. Check Connections in Settings.") }
+                    password: connections.password(connectionID: saved.id) ?? "", allowsUntrustedCertificate: saved.allowsUntrustedCertificate) else { throw PlayerError("This video’s connection is unavailable. Check Connections in Settings.") }
             defer { Task { await manager.disconnect() } }
             try await manager.connectShare(name: file.share)
             let expected = BrowserEntry(name: file.name, path: file.path, directory: false, size: file.size)

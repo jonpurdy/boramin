@@ -11,12 +11,13 @@ final class RemoteSession: @unchecked Sendable {
     var canDelete: Bool { smb != nil }
     init(smb: SMB2Manager) { self.smb = smb; http = nil }
     init(http: HTTPFileService) { self.http = http; smb = nil }
-    static func make(server: String, username: String, domain: String, password: String, timeout: TimeInterval = 20) throws -> RemoteSession {
+    static func make(server: String, username: String, domain: String, password: String,
+                     timeout: TimeInterval = 20, allowsUntrustedCertificate: Bool = false) throws -> RemoteSession {
         guard let url = ConnectionPreferences.connectionURL(server) else { throw PlayerError("Enter a valid connection URL.") }
         if url.scheme == "smb" {
             return RemoteSession(smb: try SMBBrowsingService.makeClient(server: server, username: username, domain: domain, password: password, timeout: timeout))
         }
-        return RemoteSession(http: HTTPFileService(baseURL: url, username: username, password: password))
+        return RemoteSession(http: HTTPFileService(baseURL: url, username: username, password: password, allowsUntrustedCertificate: allowsUntrustedCertificate))
     }
     func listShares(naturalOrder: Bool = true) async throws -> [String] {
         guard let smb else { return [] }

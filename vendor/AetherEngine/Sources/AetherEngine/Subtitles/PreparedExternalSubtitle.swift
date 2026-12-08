@@ -51,7 +51,8 @@ extension AetherEngine {
         do {
             try Task.checkCancellation()
             let decoded = try await SubtitleDecoder.decodeFile(
-                url: track.url, httpHeaders: [:], preserveASSMarkup: loadedOptions.preserveASSMarkup, preparationPolicy: policy)
+                url: track.url, httpHeaders: [:], preserveASSMarkup: loadedOptions.preserveASSMarkup, preparationPolicy: policy,
+                language: track.language)
             try Task.checkCancellation()
             guard generation == loadGeneration, intent == externalSubtitleIntentGeneration,
                   isPreparableSessionState else {
@@ -106,13 +107,13 @@ extension AetherEngine {
             info = registerExternalSubtitleTrack(admitted)
         }
         if secondary {
-            clearSecondarySubtitle()
-            activeSecondaryExternalSubtitleTrackID = info.id
+            clearSecondarySubtitleContent()
             loadedSecondarySidecarURL = prepared.track.url
             isSecondarySubtitleActive = true
             secondarySubtitleCues = decoded.cues
             secondarySidecarASSHeader = decoded.assHeader
             isLoadingSecondarySubtitles = false
+            setSecondarySubtitleIdentity(external: info.id)
         } else {
             cancelSubtitleOCRWorker()
             cancelSidecarTask()

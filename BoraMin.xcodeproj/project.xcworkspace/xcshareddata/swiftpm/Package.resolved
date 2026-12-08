@@ -1,5 +1,5 @@
 {
-  "originHash" : "19facf89058c8c4c76f09a9d7834f0c91be8e306c5301ee062132d517a5393ef",
+  "originHash" : "d57ba8ca012f4cd95404f22c10c76a067907b217880b7458374a0c6b2386bd4e",
   "pins" : [
     {
       "identity" : "combine-schedulers",
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/superuser404notfound/FFmpegBuild",
       "state" : {
-        "revision" : "9c87af0231fd1403654c14a0e867fe8aa43c5bea",
-        "version" : "3.12.1"
+        "revision" : "801347951e2703a158cca2b53caf1539af259bd8",
+        "version" : "4.0.1"
       }
     },
     {
@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/superuser404notfound/LibDovi",
       "state" : {
-        "revision" : "0d7cce1d6836a30d13a3a2326e50a153af53f014",
-        "version" : "2.1.0"
+        "revision" : "caff700968700467c089a3f38c8b4180620518b5",
+        "version" : "2.2.0"
       }
     },
     {

@@ -44,11 +44,18 @@ final class StreamingAudioLoader: NSObject, AVAssetResourceLoaderDelegate, @unch
         tasks[id] = Task.detached(priority: .userInitiated) { [self] in
             do {
                 var offset = start
+                let timing = CommandLine.arguments.contains("--vp9-diagnostics")
                 while offset < end {
                     try Task.checkCancellation()
+                    let began = timing ? ProcessInfo.processInfo.systemUptime : 0
                     try await streaming.waitForAudio(offset: offset, requestStart: start, probe: probe)
+                    let admitted = timing ? ProcessInfo.processInfo.systemUptime : 0
                     let count = Int(min(64 * 1024, end - offset))
                     let data = try await audio.read(offset: offset, count: count)
+                    if timing, offset == start || ProcessInfo.processInfo.systemUptime - began >= 0.25 {
+                        let pcmDelay = ProcessInfo.processInfo.systemUptime - admitted
+                        audioLog.notice("BORAMIN_AUDIO range=\(offset) gateDelay=\(admitted - began)s pcmDelay=\(pcmDelay)s")
+                    }
                     guard !data.isEmpty else { throw PlayerError("Unexpected end of streaming audio.") }
                     try Task.checkCancellation()
                     let accepted = await respond(data, request: request)

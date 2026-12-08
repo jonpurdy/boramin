@@ -5,6 +5,10 @@ Current integration guide for native and software AetherEngine sessions. See the
 ## Routing and controls
 
 - MKV uses AetherEngine automatically. On tvOS, VP9 uses BoraMin’s dedicated hardware decoder and native AVKit controls.
+  The VP9 route identifies its Now Playing item as video even though its AVPlayer item carries the audio timeline.
+  The dedicated VP9 path claims its own Now Playing session and publishes video metadata explicitly. The audio timeline also carries video metadata for AVKit. Check for the popup on physical Apple TV and confirm that play/pause, seeking, and closing playback still work.
+  On a native seek, the dedicated VP9 decoder restarts when the audio timeline reports the jump. When audio lands within 50 ms of the selected video keyframe, video uses the exact keyframe timestamp to avoid decoding from the previous keyframe. The `BORAMIN_VP9 first frame after seek` log measures how long the video worker took to queue a new frame after handling the seek.
+  Cancelled audio requests skip PCM work still waiting on the decode queue. With `--vp9-diagnostics`, the `BORAMIN_AUDIO` lines report audio range admission and PCM delivery timing separately.
 - WebM and the other recognized fallback containers use AetherEngine, with the same tvOS VP9 exception. MP4/M4V/MOV with VP9 use AetherEngine on iOS and Mac. Other codecs in those containers can use direct AVPlayer with the experimental setting enabled.
 - When the engine supplies an AVPlayer, attach that same player to AVPlayerViewController on iOS/tvOS or AVPlayerView on Mac. Do not create another player from its HLS URL.
 - Software sessions use AetherEngine’s public Now Playing support for system media commands such as AirPods Play/Pause. The session publishes the video title and releases its command handlers on close. When AetherEngine supplies an AVPlayer, AVKit manages Now Playing.
@@ -14,7 +18,7 @@ Current integration guide for native and software AetherEngine sessions. See the
 - Software playback lands end-of-video seeks with enough time left for playback to reach EOF. This lets a scrub from a playing video resume near the end and finish normally.
 - Scrub previews try the engine's buffered frames first. A cache miss may use the engine's independent frame extractor, which defers to playback when the buffer is low. During scrubbing, the last available frame stays visible while the app requests the latest target. The preview shows the target time before the first frame arrives.
 - During preparation, wait asynchronously for native item readiness (bounded to 30 seconds and cancellable), because engine.load may finish before AVFoundation parses its initial segments. AVFoundation's configuration rejection (-11829 with underlying CoreMedia -12848) retries once with AetherEngine's public `preferredDecodePath = .software`. This uses the existing surface and controls; it does not change the source file. Network failures do not trigger this retry. The route's name does not imply CPU video decoding: AetherEngine can still use VideoToolbox.
-- Separate Audio and Subtitles controls open sheets on iOS, popovers on Mac, and menus on tvOS. On tvOS, moving focus or choosing a track restarts the five-second hide timer during playback. The timer still runs if a native track menu takes focus outside the SwiftUI transport. Down or Back from the action row returns focus to the timeline. Source audio switching calls the engine's public API, and replacement players and items require rebinding clock, completion, error, and track observers.
+- Separate Audio and Subtitles controls open sheets on iOS, popovers on Mac, and menus on tvOS. On tvOS, Audio, Subtitles, and Settings keep the software transport visible while their menu is open. Closing a menu starts a fresh five-second hide timer during playback. Moving focus within the transport also restarts the timer. Down or Back from the action row returns focus to the timeline. The AVKit transport refreshes its custom menus only when visible track choices or selections change. Source audio switching calls the engine's public API, and replacement players and items require rebinding clock, completion, error, and track observers.
 - Restore a saved audio track when it matches the source. Otherwise start with the default track, or the first track when none is marked default. Watching saves audio and subtitle selections with the playback position. Other audio may require engine conversion. Showing multiple source tracks does not imply AVKit receives multiple native renditions.
 - Plain embedded text cues are centered horizontally. External text subtitles and embedded ASS/SSA use libass. Other embedded subtitles retain native or existing overlay handling. See [subtitle support](subtitles.md) for rendering, sizing, persistence, and limits.
 
@@ -32,7 +36,9 @@ Engine options request 128 MiB session retention and four forward segments. Mux 
 
 ## Dependencies and FFmpeg isolation
 
-Vendored AetherEngine 7.56.0, revision `76ad51a7a0a13d4844c48a90db98d6ca6abcb458`, uses LGPL v3 with upstream Apple Store/DRM exception. The local package retains sources and compiler compatibility annotations; optional traits are off. Its pinned dependencies include FFmpegBuild 3.12.1 and LibDovi 2.1.0. Preserve bundled notices and exact package resolutions.
+Vendored AetherEngine 7.79.1, revision `1695b352f177ee58af8c93fb675cabc421724ced`, uses LGPL v3 with upstream Apple Store/DRM exception. Optional package traits are off. Its pinned dependencies include FFmpegBuild 4.0.1 (FFmpeg 9.1) and LibDovi 2.2.0. Preserve bundled notices and exact package resolutions.
+
+BoraMin requests container attachments during open so embedded fonts are available when the app initializes its styled subtitle renderers. AetherEngine 7.79.1 otherwise defaults to reading Matroska attachments after playback starts.
 
 AetherEngine's dynamic FFmpeg and BoraMin's legacy static FFmpeg must not interpose each other's C symbols. Legacy MediaBridge and FFmpeg live inside private BoraMinMedia.framework, exporting only `media_*`. Verify after building:
 

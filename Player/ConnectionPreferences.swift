@@ -46,6 +46,7 @@ enum BoraMinIdentity {
 }
 
 struct SavedConnection: Identifiable, Equatable, Hashable {
+    static let untrustedCertificateOriginField = "untrustedHTTPSCertificateOrigin"
     let id: String
     let server: String
     let username: String
@@ -53,6 +54,7 @@ struct SavedConnection: Identifiable, Equatable, Hashable {
     let share: String
     let name: String
     let updated: Double
+    let allowsUntrustedCertificate: Bool
     var kind: ConnectionKind { URL(string: server)?.scheme == "smb" ? .smb : .http }
     var title: String { name.isEmpty ? (URL(string: server)?.host ?? server) : name }
     var detail: String { server + (share.isEmpty ? "" : "/" + share) + (username.isEmpty ? " · Guest" : " · " + username) }
@@ -60,6 +62,9 @@ struct SavedConnection: Identifiable, Equatable, Hashable {
         var result = ["id": id, "server": server, "username": username, "domain": domain,
          "share": share, "name": name, "updated": String(updated)]
         if kind == .http { result["type"] = "http" }
+        if allowsUntrustedCertificate, let url = URL(string: server) {
+            result[Self.untrustedCertificateOriginField] = ConnectionPreferences.httpsOrigin(of: url)
+        }
         return result
     }
     init?(id: String, fields: [String: String]) {
@@ -70,6 +75,9 @@ struct SavedConnection: Identifiable, Equatable, Hashable {
         share = url.scheme == "smb" ? fields["share"] ?? "" : ""
         name = fields["name"] ?? ""
         updated = fields["updated"].flatMap(Double.init) ?? 0
+        allowsUntrustedCertificate = ConnectionPreferences.httpsOrigin(of: url).map {
+            fields[Self.untrustedCertificateOriginField] == $0
+        } ?? false
     }
 }
 
@@ -78,6 +86,13 @@ struct SavedConnection: Identifiable, Equatable, Hashable {
     static let didChange = Notification.Name("BoraMinConnectionProfilesChanged")
     private let defaults: UserDefaults
     private let service: String
+    nonisolated static func httpsOrigin(of url: URL) -> String? {
+        guard url.scheme == "https", var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.host != nil else { return nil }
+        parts.path = ""
+        if parts.port == 443 { parts.port = nil }
+        return parts.string
+    }
     @Published private(set) var connections: [SavedConnection] = []
     private var observer: NSObjectProtocol?
 
@@ -85,6 +100,7 @@ struct SavedConnection: Identifiable, Equatable, Hashable {
         self.defaults = defaults
         self.service = service
         migrateLegacyConnection()
+        migrateLocalCertificateExceptions()
         reload()
         migrateLegacyPasswords()
         observer = NotificationCenter.default.addObserver(forName: Self.didChange, object: defaults, queue: .main) { [weak self] _ in
@@ -220,7 +236,8 @@ struct SavedConnection: Identifiable, Equatable, Hashable {
         for key in ["server", "username", "domain", "share"] { defaults.set(connection.fields[key] ?? "", forKey: key) }
     }
     func save(server: URL, username: String, domain: String, share: String, password: String,
-              id: String? = nil, name: String = "", select: Bool = true, kind: ConnectionKind = .smb) throws {
+              id: String? = nil, name: String = "", select: Bool = true, kind: ConnectionKind = .smb,
+              allowsUntrustedCertificate: Bool = false) throws {
         guard let url = Self.connectionURL(server.absoluteString),
               (url.scheme == "smb") == (kind == .smb),
               id.flatMap({ connection(id: $0) }).map({ $0.kind == kind }) ?? true else {
@@ -232,6 +249,9 @@ struct SavedConnection: Identifiable, Equatable, Hashable {
         var fields = ["id": key, "server": url.absoluteString, "username": username, "domain": domain,
                       "share": share, "name": name, "updated": String(Date().timeIntervalSince1970)]
         if kind == .http { fields["type"] = "http"; fields["domain"] = ""; fields["share"] = "" }
+        if allowsUntrustedCertificate, let origin = Self.httpsOrigin(of: url) {
+            fields[SavedConnection.untrustedCertificateOriginField] = origin
+        }
         profiles[key] = fields
         defaults.set(profiles, forKey: "serverProfiles.v1")
         reload()
@@ -255,10 +275,11 @@ struct SavedConnection: Identifiable, Equatable, Hashable {
         }
     }
     func applySyncedProfile(id: String, fields: [String: String], updated: Double, deleted: Bool) {
-        guard updated.isFinite, SavedConnection(id: id, fields: fields) != nil else { return }
+        guard updated.isFinite, let profile = SavedConnection(id: id, fields: fields) else { return }
         if deleted { delete(id: id); return }
         var profiles = defaults.dictionary(forKey: "serverProfiles.v1") as? [String: [String: String]] ?? [:]
         var value = fields; value["id"] = id; value["updated"] = String(updated)
+        if !profile.allowsUntrustedCertificate { value.removeValue(forKey: SavedConnection.untrustedCertificateOriginField) }
         profiles[id] = value
         if profiles != defaults.dictionary(forKey: "serverProfiles.v1") as? [String: [String: String]] {
             defaults.set(profiles, forKey: "serverProfiles.v1")
@@ -276,6 +297,26 @@ struct SavedConnection: Identifiable, Equatable, Hashable {
             NotificationCenter.default.post(name: Self.didChange, object: defaults)
         }
     }
+    private func migrateLocalCertificateExceptions() {
+        let legacyKey = "untrustedHTTPSCertificateOrigins.v1"
+        guard let exceptions = defaults.dictionary(forKey: legacyKey) as? [String: String] else { return }
+        var profiles = defaults.dictionary(forKey: "serverProfiles.v1") as? [String: [String: String]] ?? [:]
+        let timestamp = String(Date().timeIntervalSince1970)
+        let field = SavedConnection.untrustedCertificateOriginField
+        var changed = false
+        for (id, origin) in exceptions {
+            guard var profile = profiles[id], profile[field] == nil,
+                  let address = profile["server"], let url = Self.connectionURL(address),
+                  Self.httpsOrigin(of: url) == origin else { continue }
+            profile[field] = origin
+            profile["updated"] = timestamp
+            profiles[id] = profile
+            changed = true
+        }
+        if changed { defaults.set(profiles, forKey: "serverProfiles.v1") }
+        defaults.removeObject(forKey: legacyKey)
+    }
+
     private func migrateLegacyConnection() {
         guard !defaults.bool(forKey: "multipleConnectionsMigrated.v1") else { return }
         defer { defaults.set(true, forKey: "multipleConnectionsMigrated.v1") }

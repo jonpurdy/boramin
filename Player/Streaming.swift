@@ -179,11 +179,22 @@ final class StreamingAudio: @unchecked Sendable {
         self.source = source; self.duration = duration; self.length = length; self.header = Data(bytes)
     }
     func read(offset: Int64, count: Int) async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
-            queue.async { [self] in
-                do { continuation.resume(returning: try readOnQueue(offset: offset, count: count)) }
-                catch { continuation.resume(throwing: error) }
+        let cancellation = CancellationFlag()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                queue.async { [self] in
+                    // A seek cancels AVPlayer's old requests. Skip any queued work for
+                    // them before it can move the shared PCM reader away from the new target.
+                    guard !cancellation.cancelled else {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    do { continuation.resume(returning: try readOnQueue(offset: offset, count: count)) }
+                    catch { continuation.resume(throwing: error) }
+                }
             }
+        } onCancel: {
+            cancellation.cancel()
         }
     }
     private func readOnQueue(offset: Int64, count: Int) throws -> Data {

@@ -159,7 +159,7 @@ enum MetadataProbeService {
         guard let saved = connections.resolve(id: file.connectionID, server: file.server, username: file.username,
                 domain: file.domain, share: file.share),
               let session = try? RemoteSession.make(server: saved.server, username: saved.username, domain: saved.domain,
-                password: connections.password(connectionID: saved.id) ?? "", timeout: 5) else { return nil }
+                password: connections.password(connectionID: saved.id) ?? "", timeout: 5, allowsUntrustedCertificate: saved.allowsUntrustedCertificate) else { return nil }
         let result = await generateThumbnail(session: session, file: file, modified: modified, duration: duration)
         await session.disconnect(gracefully: !Task.isCancelled)
         guard let result, !Task.isCancelled, cache.generation == generation else { return nil }

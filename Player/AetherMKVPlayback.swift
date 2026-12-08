@@ -111,6 +111,7 @@ final class AetherMKVPlayback {
         let engine = try AetherEngine()
         engine.logTag = "BoraMin-Aether"
         engine.backgroundPlaybackEnabled = false
+        engine.maximumSubtitleAdvanceSeconds = 0
         // The software surface has no AVKit player to receive AirPods transport commands.
         engine.ownsSoftwareNowPlaying = true
         var options = LoadOptions()
@@ -118,7 +119,8 @@ final class AetherMKVPlayback {
         options.autoplay = false
         options.displayCriteriaOwner = .avKit
         options.prepareNativeSubtitles = true
-        options.prefetchSoftwareSubtitlesForAdvance = false
+        // BoraMin's subtitle renderers capture embedded fonts when a track is selected.
+        options.readsContainerAttachmentsAtOpen = true
         options.forwardBufferSegments = 4
         options.sessionCacheByteBudget = 128 * 1024 * 1024
         return try await withTaskCancellationHandler {

@@ -97,8 +97,10 @@ import Security
         }
         let legacySMBFields = store.connection(id: "shared-account")!.fields
         try store.save(server: httpRoot, username: "test-user", domain: "", share: "", password: "http-test",
-                       id: "http-test", select: false, kind: .http)
+                       id: "http-test", select: false, kind: .http, allowsUntrustedCertificate: true)
         precondition(store.connection(id: "http-test")?.kind == .http)
+        precondition(store.connection(id: "http-test")?.allowsUntrustedCertificate == true)
+        precondition(ConnectionPreferences(defaults: defaults, service: suite).connection(id: "http-test")?.allowsUntrustedCertificate == true)
         precondition(store.connection(id: "http-test")?.fields["type"] == "http")
         precondition(store.password(connectionID: "http-test") == "http-test")
         precondition(store.connection(id: "shared-account")!.fields == legacySMBFields)
@@ -118,6 +120,7 @@ import Security
         store.applySyncedProfile(id: "http-copy", fields: httpFields, updated: 500, deleted: false)
         store.reload()
         precondition(store.connection(id: "http-copy")?.server == httpRoot.absoluteString)
+        precondition(store.connection(id: "http-copy")?.allowsUntrustedCertificate == true)
         precondition(store.password(connectionID: "http-copy") == nil, "A synced profile must not borrow another connection's password")
         try store.storePassword(connectionID: "http-copy", password: "http-copy-test")
         precondition(store.password(connectionID: "http-test") == "http-test")
@@ -127,6 +130,28 @@ import Security
         precondition(store.password(connectionID: "http-test") == "http-test")
         precondition(store.connection(id: "shared-account")!.fields == legacySMBFields)
         precondition(SavedConnection(id: "unknown", fields: ["server": httpRoot.absoluteString]) == nil)
+        var edited = httpFields
+        edited["server"] = "https://example.invalid:8443/Media/"
+        store.applySyncedProfile(id: "http-test", fields: edited, updated: 501, deleted: false)
+        store.reload()
+        precondition(store.connection(id: "http-test")?.allowsUntrustedCertificate == false)
+        edited["server"] = "https://example.invalid/Other/"
+        store.applySyncedProfile(id: "http-test", fields: edited, updated: 502, deleted: false)
+        store.reload()
+        precondition(store.connection(id: "http-test")?.allowsUntrustedCertificate == true)
+        try store.save(server: httpRoot, username: "test-user", domain: "", share: "", password: "http-test",
+                       id: "http-test", select: false, kind: .http)
+        precondition(store.connection(id: "http-test")?.allowsUntrustedCertificate == false)
+        var migratedProfiles = defaults.dictionary(forKey: "serverProfiles.v1") as! [String: [String: String]]
+        migratedProfiles["http-legacy"] = ["server": httpRoot.absoluteString, "type": "http", "updated": "100"]
+        defaults.set(migratedProfiles, forKey: "serverProfiles.v1")
+        defaults.set(["http-legacy": "https://example.invalid"], forKey: "untrustedHTTPSCertificateOrigins.v1")
+        let migratedStore = ConnectionPreferences(defaults: defaults, service: suite)
+        let migratedHTTPS = migratedStore.connection(id: "http-legacy")
+        precondition(migratedHTTPS?.allowsUntrustedCertificate == true && (migratedHTTPS?.updated ?? 0) > 100)
+        precondition(migratedHTTPS?.fields[SavedConnection.untrustedCertificateOriginField] == "https://example.invalid")
+        precondition(defaults.object(forKey: "untrustedHTTPSCertificateOrigins.v1") == nil)
+        print("PASS: untrusted HTTPS certificate exceptions sync by connection and origin, and can be cleared")
         print("PASS: HTTP roots, isolated Keychain credentials, fixed connection types and additive cloud profiles preserve SMB data")
 
         let credentialSuite = suite + ".credential-migration"

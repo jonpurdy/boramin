@@ -19,9 +19,14 @@ import AetherLibavcodec
 enum SoftwareAtmosRoute: Equatable, Sendable {
     case pcm
     case compressedEAC3JOC
+    /// E-AC-3 JOC decoded by the system's Atmos decoder into the speaker bed, delivered as PCM
+    /// (`SoftwareEAC3AtmosDecoder`). tvOS, where the renderer plays the compressed stream silent.
+    case decodedEAC3JOC(SpatialSpeakerLayout)
     case apac(SpatialSpeakerLayout)
     /// The rendered bed as PCM in its own layout, as opposed to `.pcm`, the source's decode.
     case pcmBed(SpatialSpeakerLayout)
+    /// The rendered bed as binaural stereo PCM for headphones (`AudioShaping.binaural`).
+    case binauralBed(SpatialSpeakerLayout)
 
     /// The route for a track. `confirmedJOC` is whether the first E-AC-3 packets carry the JOC flag
     /// (a container does not declare it reliably, so the host reads it off the stream).
@@ -38,6 +43,7 @@ enum SoftwareAtmosRoute: Equatable, Sendable {
         rendering: ObjectAudioRendering,
         confirmedJOC: Bool,
         osSupportsAPAC: Bool = ObjectAudioRendering.isAvailable,
+        decodesJOC: Bool = SoftwareAtmosRoute.decodesJOCOnThisPlatform,
         routeFormat: @autoclosure () -> SpatialBedFormat = SpatialBedFormat.forCurrentRoute()
     ) -> SoftwareAtmosRoute {
         guard let layout = rendering.layout, !isLive else { return .pcm }
@@ -46,13 +52,18 @@ enum SoftwareAtmosRoute: Equatable, Sendable {
             // Atmos decoder is described for. Anything else keeps the decode it has.
             guard confirmedJOC, channels == 6, sampleRate == 48_000,
                   framesPerPacket == 0 || framesPerPacket == 1536 else { return .pcm }
+            // A PCM bed only: over AirPlay the TrueHD route sends APAC, and a decoded JOC bed there is
+            // unmeasured, so that route keeps the compressed stream it had.
+            if decodesJOC, rendering.bedFormat(routeFormat: routeFormat()) == .lpcm {
+                return .decodedEAC3JOC(layout)
+            }
             return .compressedEAC3JOC
         }
         guard osSupportsAPAC,
-              HLSVideoEngine.spatialRenderingLayout(
-                rendering: .apac(layout), codecID: codecID, profile: profile, sampleRate: sampleRate) != nil
+              let bed = HLSVideoEngine.spatialRenderingLayout(
+                rendering: .apac(layout), codecID: codecID, profile: profile, sampleRate: sampleRate)
         else { return .pcm }
-        return rendering.bedFormat(routeFormat: routeFormat()) == .lpcm ? .pcmBed(layout) : .apac(layout)
+        return rendering.bedFormat(routeFormat: routeFormat()) == .lpcm ? .pcmBed(bed) : .apac(bed)
     }
 
     /// Why `route` kept a TrueHD or DTS track on the PCM decode although object rendering was asked
@@ -65,7 +76,7 @@ enum SoftwareAtmosRoute: Equatable, Sendable {
         rendering: ObjectAudioRendering,
         osSupportsAPAC: Bool = ObjectAudioRendering.isAvailable
     ) -> String? {
-        guard let layout = rendering.layout, codecID == AV_CODEC_ID_TRUEHD || codecID == AV_CODEC_ID_DTS else {
+        guard rendering.layout != nil, codecID == AV_CODEC_ID_TRUEHD || codecID == AV_CODEC_ID_DTS else {
             return nil
         }
         guard let source = HLSVideoEngine.objectAudioSource(codecID: codecID, profile: profile) else {
@@ -78,17 +89,50 @@ enum SoftwareAtmosRoute: Equatable, Sendable {
         if sampleRate != 0, sampleRate != Int32(ObjectAudioRendering.sampleRate) {
             return "\(source.name) at \(sampleRate) Hz, rendered at 48 kHz only"
         }
-        if source == .dtsHDMasterAudio, !layout.carriesDTSXOneToOne {
-            return "DTS:X is rendered into 7.1.4 or 9.1.6 only, not \(layout.rawValue)"
-        }
         return nil
+    }
+
+    /// Whether E-AC-3 JOC is decoded here rather than handed to the renderer compressed: tvOS, where
+    /// `AVSampleBufferAudioRenderer` plays the compressed stream silent (`SoftwareEAC3AtmosDecoder`).
+    static var decodesJOCOnThisPlatform: Bool {
+        #if os(tvOS)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    /// Whether the route needs the Atmos decoder registered first (`AtmosDecoderPrimer`).
+    var needsAtmosDecoder: Bool {
+        switch self {
+        case .compressedEAC3JOC, .decodedEAC3JOC: return true
+        case .pcm, .apac, .pcmBed, .binauralBed: return false
+        }
     }
 
     /// Whether this route needs `AtmosOutputActivator` on tvOS: compressed E-AC-3 JOC and every rendered
     /// bed, TrueHD Atmos or DTS:X. Without it some sinks never switch to Dolby MAT and play the bed as
-    /// stereo or 7.1 PCM, heights folded away.
+    /// stereo or 7.1 PCM, heights folded away. Not a binaural bed, which is stereo on purpose.
     var takesAtmosOutputActivator: Bool {
-        self != .pcm
+        switch self {
+        case .pcm, .binauralBed: return false
+        case .compressedEAC3JOC, .decodedEAC3JOC, .apac, .pcmBed: return true
+        }
+    }
+
+    /// The same, for a host that knows whether its PCM decode keeps a wide PCM source at full width
+    /// (`WidePCMLayout.decodesWide`). That decode is a bed with heights like a rendered one, and a sink
+    /// that needs the activator for a rendered PCM bed needs it for this one.
+    func takesAtmosOutputActivator(decodesWidePCM: Bool) -> Bool {
+        takesAtmosOutputActivator || (self == .pcm && decodesWidePCM)
+    }
+
+    /// Whether audio shaping reaches the output on this route: the PCM decode, and the binaural bed.
+    var carriesShaping: Bool {
+        switch self {
+        case .pcm, .binauralBed: return true
+        case .compressedEAC3JOC, .decodedEAC3JOC, .apac, .pcmBed: return false
+        }
     }
 
     /// Packets of the source's head the JOC check may look at, and the bytes it may hold. The check

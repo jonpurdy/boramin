@@ -6,6 +6,9 @@ import SwiftUI
 import VideoToolbox
 import AMSMB2
 import AetherEngine
+#if os(tvOS)
+import MediaPlayer
+#endif
 
 private let playbackLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, category: "Playback")
 
@@ -931,6 +934,7 @@ final class HardwareVideo: @unchecked Sendable {
         var queued = 0
         var decoded = 0
         var late = 0
+        var seekStartedAt: Double?
         let diagnosticStarted = ProcessInfo.processInfo.systemUptime
         var announcedFirstFrame = false
         var observedClock: (time: Double, host: Double, rate: Double)?
@@ -950,6 +954,7 @@ final class HardwareVideo: @unchecked Sendable {
                 continue
             }
             if revision != activeRevision {
+                seekStartedAt = host
                 VTDecompressionSessionInvalidate(session)
                 session = try Self.makeSession(format)
                 layer.sampleBufferRenderer.flush(removingDisplayedImage: false)
@@ -1024,6 +1029,11 @@ final class HardwareVideo: @unchecked Sendable {
                         }
                         if let output {
                             layer.sampleBufferRenderer.enqueue(output); queued += 1
+                            if let started = seekStartedAt {
+                                seekStartedAt = nil
+                                let elapsed = ProcessInfo.processInfo.systemUptime - started
+                                playbackLog.notice("BORAMIN_VP9 first frame after seek target=\(target)s pts=\(timestamp.seconds)s queueDelay=\(elapsed)s")
+                            }
                             lock.lock()
                             outputTime = timestamp.seconds
                             if self.revision == activeRevision && timestamp.seconds + timing.duration.seconds >= seekTime { seekPending = false }
@@ -1162,7 +1172,9 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
     private var diagnosticsObservers: [NSObjectProtocol] = []
     #if canImport(SwiftAssRenderer)
     private var subtitleHost: UIHostingController<PlaybackSubtitleOverlay>?
+    #if os(iOS)
     private var tracksHost: UIHostingController<PlaybackMenuButtons>?
+    #endif
     private var tracks: PlaybackTracks?
     #endif
     #if os(tvOS)
@@ -1171,6 +1183,10 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
     private let oledPauseOverlay = UIView()
     private var displayManager: AVDisplayManager?
     private var tracksMenuSubscription: AnyCancellable?
+    private var lastTransportMenuState: PlaybackTracks.TransportMenuState?
+    private var vp9NowPlayingSession: MPNowPlayingSession?
+    private var vp9NowPlayingCommands: [(MPRemoteCommand, Any)] = []
+    private var requestedVP9Seek: Double?
     #endif
     private var startup: Task<Void, Never>?
     private var clockObserver: Any?
@@ -1257,7 +1273,7 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
                 let loader = try streaming.makeAudioLoader(); audioLoader = loader
                 item = AVPlayerItem(asset: loader.makeAsset())
             } catch { onFailure?(error.localizedDescription); return }
-        } else if let streaming = media.streaming,
+        } else if let streaming = media.streaming, media.timeline == streaming.sourceURL,
                   ["mp4", "m4v", "mov"].contains(media.timeline.pathExtension.lowercased()) {
             let loader = StreamingFileLoader(source: streaming.source, fileExtension: media.timeline.pathExtension.lowercased())
             fileLoader = loader
@@ -1275,7 +1291,15 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
         let title = AVMutableMetadataItem()
         title.identifier = .commonIdentifierTitle; title.value = media.title as NSString
         item.externalMetadata = [title]
-        player = media.streaming?.aetherPlayer ?? AVPlayer(playerItem: item)
+        let playbackPlayer = media.streaming?.aetherPlayer ?? AVPlayer(playerItem: item)
+        #if os(tvOS)
+        if media.usesSampleBufferVideo && media.info.vp9 != 0 {
+            // AVKit also sees this metadata if its audio timeline takes over Now Playing.
+            item.nowPlayingInfo = vp9NowPlayingMetadata
+            configureVP9NowPlaying(for: playbackPlayer)
+        }
+        #endif
+        player = playbackPlayer
         #if canImport(SwiftAssRenderer)
         let tracks = PlaybackTracks(media: media); self.tracks = tracks
         tracks.bind(player: player)
@@ -1346,8 +1370,20 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
             self.video = video
             contentOverlayView?.layer.insertSublayer(video.layer, at: 0)
             jump = NotificationCenter.default.addObserver(forName: AVPlayerItem.timeJumpedNotification, object: item, queue: .main) { [weak self] _ in
-                self?.media.streaming?.updateClock(item.currentTime().seconds)
-                self?.video?.seek(to: item.currentTime().seconds)
+                guard let self else { return }
+                let clock = item.currentTime().seconds
+                self.media.streaming?.updateClock(clock)
+                #if os(tvOS)
+                let requested = self.requestedVP9Seek
+                self.requestedVP9Seek = nil
+                // Preserve the exact indexed keyframe when AVPlayer lands slightly off it.
+                // Seeking a few milliseconds before it can force a full GOP of preroll.
+                let target = requested.flatMap { abs(clock - $0) < 0.05 ? $0 : nil } ?? clock
+                self.video?.seek(to: target)
+                self.publishVP9NowPlaying()
+                #else
+                self.video?.seek(to: clock)
+                #endif
             }
         }
         updateDebugOverlays()
@@ -1426,6 +1462,12 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
                 guard let self, !self.stopped else { return }
                 #if os(tvOS)
                 self.updatePausedOLEDStatus(self.player?.timeControlStatus)
+                self.publishVP9NowPlaying()
+                if self.player?.timeControlStatus == .playing, let session = self.vp9NowPlayingSession, !session.isActive {
+                    session.becomeActiveIfPossible { active in
+                        playbackLog.notice("VP9 Now Playing session active=\(active)")
+                    }
+                }
                 #endif
                 if self.player?.timeControlStatus == .playing { self.startedPlayback = true }
                 else if self.player?.timeControlStatus == .paused && self.startedPlayback {
@@ -1437,6 +1479,52 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
         }
     }
     #if os(tvOS)
+    private var vp9NowPlayingMetadata: [String: Any] {
+        [
+            MPMediaItemPropertyTitle: media.title,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue
+        ]
+    }
+
+    private func configureVP9NowPlaying(for player: AVPlayer) {
+        let session = MPNowPlayingSession(players: [player])
+        session.automaticallyPublishesNowPlayingInfo = false
+        vp9NowPlayingSession = session
+        publishVP9NowPlaying()
+
+        let commands = session.remoteCommandCenter
+        for (command, wantsPlayback) in [(commands.playCommand, true), (commands.pauseCommand, false)] {
+            let token = command.addTarget { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.active, let player = self.player else { return }
+                    if wantsPlayback { player.play() } else { player.pause() }
+                }
+                return .success
+            }
+            vp9NowPlayingCommands.append((command, token))
+        }
+        let toggle = commands.togglePlayPauseCommand
+        let token = toggle.addTarget { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.active, let player = self.player else { return }
+                if player.timeControlStatus == .paused { player.play() } else { player.pause() }
+            }
+            return .success
+        }
+        vp9NowPlayingCommands.append((toggle, token))
+    }
+
+    private func publishVP9NowPlaying() {
+        guard let session = vp9NowPlayingSession, !stopped else { return }
+        let position = player?.currentTime().seconds ?? 0
+        let duration = player?.currentItem?.duration.seconds ?? 0
+        var info = vp9NowPlayingMetadata
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position.isFinite ? max(0, position) : 0
+        info[MPNowPlayingInfoPropertyPlaybackRate] = player?.timeControlStatus == .playing ? (player?.rate ?? 0) : 0
+        if duration.isFinite && duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
+        session.nowPlayingInfoCenter.nowPlayingInfo = info
+    }
+
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         restartPausedOLEDDimming()
         super.pressesBegan(presses, with: event)
@@ -1736,51 +1824,24 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
     #if os(tvOS)
     private func refreshTransportMenu() {
         guard active else { return }
-        var menus: [UIMenuElement] = []
-        let usesAppSubtitleMenu = tracks?.hasAppSubtitleChoices == true
+        let state = tracks?.transportMenuState ?? PlaybackTracks.TransportMenuState()
+        // Replacing AVKit's menu items can disturb an open menu or its focus.
+        guard state != lastTransportMenuState else { return }
+        let subtitleMenuChanged = lastTransportMenuState?.subtitles.isEmpty != state.subtitles.isEmpty
+        lastTransportMenuState = state
+        let usesAppSubtitleMenu = !state.subtitles.isEmpty
         // Filter AVKit's subtitle options when BoraMin supplies its own picker.
         // Leave native options, including Auto, available for native-only media.
-        allowedSubtitleOptionLanguages = usesAppSubtitleMenu ? [] : nil
+        if subtitleMenuChanged {
+            allowedSubtitleOptionLanguages = usesAppSubtitleMenu ? [] : nil
+        }
+        var menus: [UIMenuElement] = []
         if let tracks { menus.append(contentsOf: tracks.trackMenus(includeSubtitles: usesAppSubtitleMenu)) }
         let settings = UIDeferredMenuElement.uncached { [weak self] complete in
             guard let self, self.active else { complete([]); return }
-            let route = UIAction(title: PlaybackRoute.avPlayerSettingTitle,
-                                 state: PlaybackRoute.prefersAVPlayer ? .on : .off) { [weak self] _ in
-                PlaybackRoute.prefersAVPlayer.toggle()
-                self?.reopenAfterRouteChange()
-            }
-            let appearance = SubtitleAppearance.shared
-            let sizes = SubtitleAppearance.sizes.map { size in
-                UIAction(title: "\(size)%", state: appearance.scaling.percent == size ? .on : .off) { _ in
-                    appearance.select(size)
-                }
-            }
-            let subtitleSize = UIMenu(title: SubtitleAppearance.sizeSettingTitle, children: sizes)
-            let debug = UIAction(title: "Show Debug Info", identifier: UIAction.Identifier("boramin.debug"),
-                                 state: UserDefaults.standard.bool(forKey: "showDebugInfo") ? .on : .off) { [weak self] _ in
-                guard let self, self.active else { return }
-                let enabled = !UserDefaults.standard.bool(forKey: "showDebugInfo")
-                UserDefaults.standard.set(enabled, forKey: "showDebugInfo")
-                self.updateDebugOverlays()
-            }
-            let repeatMode = PlaybackRepeatMode.current
-            let repeatChoices = PlaybackRepeatMode.allCases.map { mode in
-                UIAction(title: mode.rawValue, state: repeatMode == mode ? .on : .off) { _ in
-                    PlaybackRepeatMode.current = mode
-                }
-            }
-            let repeatMenu = UIMenu(title: PlaybackRepeatMode.title, options: .singleSelection, children: repeatChoices)
-            let lightMode = PlaybackStatusLightMode.current
-            let lightChoices = PlaybackStatusLightMode.allCases.map { mode in
-                UIAction(title: mode.rawValue, state: lightMode == mode ? .on : .off) { [weak self] _ in
-                    guard let self, self.active else { return }
-                    PlaybackStatusLightMode.current = mode
-                    self.updateDebugOverlays()
-                }
-            }
-            let light = UIMenu(title: PlaybackStatusLightMode.title, options: [.displayInline, .singleSelection],
-                               children: lightChoices)
-            complete([repeatMenu, route, subtitleSize, debug, light])
+            complete(tvPlaybackSettingsItems(lightOptions: [.displayInline, .singleSelection],
+                                             onRouteChanged: { [weak self] in self?.reopenAfterRouteChange() },
+                                             onDebugSettingsChanged: { [weak self] in self?.updateDebugOverlays() }))
         }
         menus.append(UIMenu(title: "Settings", image: UIImage(systemName: "gearshape"),
                             identifier: UIMenu.Identifier("boramin.settings"), children: [settings]))
@@ -1899,7 +1960,9 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
     #if os(tvOS)
     func playerViewController(_ playerViewController: AVPlayerViewController, timeToSeekAfterUserNavigatedFrom oldTime: CMTime, to targetTime: CMTime) -> CMTime {
         let seconds = media.seekTime(targetTime.seconds)
-        if media.usesSampleBufferVideo { video?.seek(to: seconds) }
+        // Wait for the audio timebase to move before restarting video. Otherwise a
+        // backward seek can decode and discard the requested frames against the old clock.
+        if media.usesSampleBufferVideo { requestedVP9Seek = seconds }
         playbackLog.notice("BORAMIN_NATIVE seek requested=\(targetTime.seconds) keyframe=\(seconds)")
         return CMTime(seconds: seconds, preferredTimescale: 60000)
     }
@@ -2085,7 +2148,9 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
         startup?.cancel(); startup = nil
         #if canImport(SwiftAssRenderer)
         subtitleHost?.willMove(toParent: nil); subtitleHost?.view.removeFromSuperview(); subtitleHost?.removeFromParent(); subtitleHost = nil
+        #if os(iOS)
         tracksHost?.willMove(toParent: nil); tracksHost?.view.removeFromSuperview(); tracksHost?.removeFromParent(); tracksHost = nil
+        #endif
         #if os(tvOS)
         tracksMenuSubscription = nil
         #endif
@@ -2109,6 +2174,10 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
         #if os(tvOS)
         clearPausedOLEDDimming()
         displayManager?.preferredDisplayCriteria = nil
+        for (command, token) in vp9NowPlayingCommands { command.removeTarget(token) }
+        vp9NowPlayingCommands.removeAll()
+        vp9NowPlayingSession?.nowPlayingInfoCenter.nowPlayingInfo = nil
+        vp9NowPlayingSession = nil
         #endif
         readiness = nil; failureObservation = nil
         for observer in diagnosticsObservers { NotificationCenter.default.removeObserver(observer) }

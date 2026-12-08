@@ -30,6 +30,7 @@ import ImageIO
         let url = URL(fileURLWithPath: CommandLine.arguments[1])
         let engine = try AetherEngine()
         var options = LoadOptions(); options.autoplay = false; options.preserveASSMarkup = true; options.prepareNativeSubtitles = false
+        options.readsContainerAttachmentsAtOpen = true
         guard let probe = try await engine.load(url: url, options: options), let player = engine.currentAVPlayer, let item = player.currentItem else {
             throw PlayerError("Native H.264/AAC engine path did not initialize.")
         }

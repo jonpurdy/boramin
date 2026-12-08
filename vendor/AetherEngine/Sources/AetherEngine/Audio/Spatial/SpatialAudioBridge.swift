@@ -29,23 +29,27 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
     enum BridgeError: Error, CustomStringConvertible {
         case codecparAllocFailed
         case unsupportedSampleRate(Int)
+        case binauralUnavailable
 
         var description: String {
             switch self {
             case .codecparAllocFailed: return "SpatialAudioBridge: avcodec_parameters_alloc failed"
             case .unsupportedSampleRate(let r): return "SpatialAudioBridge: object audio at \(r) Hz (48 kHz only)"
+            case .binauralUnavailable: return "SpatialAudioBridge: the spatial mixer refused the bed for binaural"
             }
         }
     }
 
     let layout: SpatialSpeakerLayout
     let format: SpatialBedFormat
+    /// The bed leaves as binaural stereo PCM (`BinauralBedSink`) instead of in its own layout.
+    let binaural: Bool
     private(set) var encoderCodecpar: UnsafeMutablePointer<AVCodecParameters>?
     let encoderTimeBase = AVRational(num: 1, den: Int32(SpatialAudioBridge.sampleRate))
     let soundSampleEntryOverride: Data?
     /// HLS `CODECS` value for the track.
     let hlsCodecs: String
-    var servedChannelCount: Int? { layout.channelCount }
+    var servedChannelCount: Int? { binaural ? 2 : layout.channelCount }
     let peakOutputBitRate: Int64
     /// The encoder's packets as a sample-buffer format description, and the frames the encoder
     /// primes with, for a host that feeds an audio renderer instead of a muxer (see `wrap`).
@@ -55,8 +59,9 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
     private let srcTimeBase: AVRational
     private let decoder: ObjectAudioDecoding
     private let sink: SpatialBedSink
-    private var renderer: ObjectAudioRenderer?
-    private var rendererGeneration = -1
+    /// The elements' places in the layout, read by `splitter`; it mixes no audio.
+    private var placement: ObjectAudioPlacement?
+    private var placementGeneration = -1
     /// What the encoder is fed, per bed channel, for the session log (see `BedLevelMeter`).
     private var levelMeter: BedLevelMeter
     /// Keeps the bed under full scale, since the encoder carries anything over it on (see `PeakLimiter`).
@@ -68,6 +73,15 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
     /// `encodeChunkFrames` at a time (see `APACEncodePipeline`).
     private var output: SpatialBedBuffer
     private var pendingFrames = 0
+    /// Built from the first block that carries a bed: every output comes from that bed, and from
+    /// nothing else (see `BedRegression`). Its latency is the frames it holds, `backlog`.
+    private var splitter: BedRegression?
+    private var gainSnapshot = ObjectAudioGainSnapshot()
+    private var reportedMissingBed = false
+    /// Frames taken from the decoder that have not reached `output` yet.
+    private var heldBack: Int {
+        splitter?.backlog ?? 0
+    }
     private static let encodeChunkFrames = 2048
 
     /// Timeline, in 48 kHz frames on the output time base.
@@ -124,12 +138,16 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         srcTimeBase: AVRational,
         layout: SpatialSpeakerLayout,
         decoder: ObjectAudioDecoding,
-        format: SpatialBedFormat = .apac,
-        bitRate: Int? = nil
+        format requestedFormat: SpatialBedFormat = .apac,
+        bitRate: Int? = nil,
+        binaural: Bool = false
     ) throws {
+        // Binaural is two channels of PCM whatever the route: APAC would have to carry a bed.
+        let format: SpatialBedFormat = binaural ? .lpcm : requestedFormat
         self.srcTimeBase = srcTimeBase
         self.layout = layout
         self.format = format
+        self.binaural = binaural
         self.decoder = decoder
         levelMeter = BedLevelMeter(layout: layout, sampleRate: Self.sampleRate)
         limiter = PeakLimiter(sampleRate: Self.sampleRate)
@@ -147,6 +165,18 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
                 magicCookie: encoder.magicCookie, sampleRate: Self.sampleRate)
             hlsCodecs = APACSampleEntry.codecsString(channelCount: layout.channelCount)
             codecpar = Self.makeStandInCodecpar()
+        case .lpcm where binaural:
+            rate = 2 * PCMBedPacker.bytesPerSample * 8 * Self.sampleRate
+            guard let binauralSink = BinauralBedSink(layout: layout, sampleRate: Self.sampleRate,
+                                                     bufferFrames: Self.encodeChunkFrames * 4),
+                  let description = PCMBedPacker.stereoFormatDescription(sampleRate: Self.sampleRate) else {
+                throw BridgeError.binauralUnavailable
+            }
+            sink = binauralSink
+            packetFormatDescription = description
+            soundSampleEntryOverride = nil
+            hlsCodecs = Self.pcmHLSCodecs
+            codecpar = PCMBedPacker.makeCodecpar(speakers: [.left, .right], sampleRate: Self.sampleRate)
         case .lpcm:
             rate = layout.channelCount * PCMBedPacker.bytesPerSample * 8 * Self.sampleRate
             sink = PCMBedPacker(channels: layout.channelCount, bufferFrames: Self.encodeChunkFrames * 4)
@@ -164,14 +194,15 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         guard let cp = codecpar else { throw BridgeError.codecparAllocFailed }
         encoderCodecpar = cp
         EngineLog.emit(
-            "[SpatialAudioBridge] init: layout=\(layout.rawValue) format=\(format.rawValue) "
+            "[SpatialAudioBridge] init: layout=\(layout.rawValue) format=\(format.rawValue)"
+            + (binaural ? " binaural stereo" : "") + " "
             + "bitRate=\(rate / 1000) kbps codecs=\(hlsCodecs) priming=\(encoderLeadingFrames) frames",
             category: .session
         )
     }
 
     /// HLS `CODECS` value for the PCM bed, the `ipcm` sample entry's four-character code.
-    static let pcmHLSCodecs = "ipcm"
+    static let pcmHLSCodecs = AudioBridge.pcmHLSCodecs
 
     deinit { cleanup() }
 
@@ -317,6 +348,7 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         var results: [UnsafeMutablePointer<AVPacket>] = []
         // Audio the decoder held back for metadata that never came plays as it is.
         renderHeldBlocks(into: &results)
+        drainSplitter()
         encodePending()
         logLevels(levelMeter.restart())
         let finished = sink.finish()
@@ -332,7 +364,8 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         opLock.lock()
         defer { opLock.unlock() }
         decoder.reset()
-        renderer?.reset()
+        placement?.reset()
+        splitter?.reset()
         sink.reset()
         limiter.reset()
         logLevels(levelMeter.restart())
@@ -388,19 +421,17 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         guard block.sampleRate == Self.sampleRate else { throw BridgeError.unsupportedSampleRate(block.sampleRate) }
         guard block.frameCount > 0 else { return }
 
-        let rebuilt = renderer == nil || block.configurationGeneration != rendererGeneration
+        let rebuilt = placement == nil || block.configurationGeneration != placementGeneration
         if rebuilt {
             // Whether the presentation has an LFE element at all is the first question a missing-LFE
             // report asks.
             EngineLog.emit(
-                "[SpatialAudioBridge] object configuration\(renderer == nil ? "" : " changed, renderer rebuilt"): "
+                "[SpatialAudioBridge] object configuration\(placement == nil ? "" : " changed, placement rebuilt"): "
                     + BedLevelMeter.configurationSummary(block.roles),
                 category: .session
             )
-            renderer = ObjectAudioRenderer(layout: layout, roles: block.roles)
-            rendererGeneration = block.configurationGeneration
-        } else if block.isDiscontinuity {
-            renderer?.markDiscontinuity()
+            placement = ObjectAudioPlacement(layout: layout, roles: block.roles)
+            placementGeneration = block.configurationGeneration
         }
         levelMeter.observe(roles: block.roles, updates: block.updates, configurationChanged: rebuilt)
         levelMeter.measureInput(roles: block.roles, planes: block.planes, frameCount: block.frameCount)
@@ -414,20 +445,52 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         } else if reanchorPending, let start = encoderStartFrame {
             // After the decoder's own reset: put this block where the source says it plays.
             reanchorPending = false
-            let target = (originFrame ?? start + encoderFramesIn + Int64(pendingFrames)) + block.inputFrameOffset
+            let target = (originFrame ?? start + encoderFramesIn + Int64(pendingFrames + heldBack))
+                + block.inputFrameOffset
             place(at: target)
         } else if let expected = nextExpectedInputOffset, block.inputFrameOffset > expected,
                   let start = encoderStartFrame {
-            let end = start + encoderFramesIn + Int64(pendingFrames)
+            let end = start + encoderFramesIn + Int64(pendingFrames + heldBack)
             place(at: end + (block.inputFrameOffset - expected))
         }
         nextExpectedInputOffset = block.inputFrameOffset + Int64(block.frameCount)
 
         output.ensureCapacity(pendingFrames + block.frameCount, keeping: pendingFrames)
-        renderer!.render(
-            inputs: block.planes, frameCount: block.frameCount, updates: block.updates,
-            outputs: output.planes.map { $0 + pendingFrames })
-        pendingFrames += block.frameCount
+        if let bed = block.bed {
+            if splitter?.bedRoles != bed.roles || splitter?.folds != bed.folds {
+                drainSplitter()
+                output.ensureCapacity(pendingFrames + block.frameCount, keeping: pendingFrames)
+                splitter = BedRegression(layout: layout, bedRoles: bed.roles, folds: bed.folds)
+                EngineLog.emit(
+                    "[SpatialAudioBridge] every output from the stream's \(bed.roles.count)-channel presentation, "
+                    + "regressed onto the layout (latency \(BedRegression.latency) frames)",
+                    category: .session)
+            }
+            placement!.apply(block.updates)
+            placement!.snapshot(into: &gainSnapshot)
+            splitter!.setGains(gainSnapshot)
+            pendingFrames += splitter!.process(
+                elements: block.planes, bed: bed.planes, frameCount: block.frameCount,
+                output: output.planes.map { $0 + pendingFrames })
+        } else if let splitter {
+            // A block without its bed in a stream that has one: silence on the bed's timeline.
+            placement!.apply(block.updates)
+            pendingFrames += splitter.process(
+                elements: nil, bed: nil, frameCount: block.frameCount,
+                output: output.planes.map { $0 + pendingFrames })
+        } else {
+            // No bed yet: silence, never the element signals. TrueHD Atmos and DTS:X always carry
+            // their bed in the same frame, so this is a damaged stream.
+            if !reportedMissingBed {
+                reportedMissingBed = true
+                EngineLog.emit(
+                    "[SpatialAudioBridge] WARNING: object presentation without a channel presentation, "
+                    + "playing silence until one arrives", category: .session)
+            }
+            placement!.apply(block.updates)
+            for plane in output.planes { (plane + pendingFrames).update(repeating: 0, count: block.frameCount) }
+            pendingFrames += block.frameCount
+        }
         stats.samplesEnqueued += Int64(block.frameCount)
         stats.packetsFedSinceLastEnqueue = 0
         if pendingFrames >= Self.encodeChunkFrames { encodePending() }
@@ -438,13 +501,14 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
     /// later packet keeps its source position.
     private func place(at target: Int64) {
         guard let start = encoderStartFrame else { return }
-        let end = start + encoderFramesIn + Int64(pendingFrames)
+        let end = start + encoderFramesIn + Int64(pendingFrames + heldBack)
         let gap = target - end
         if gap == 0 { return }
         if gap > 0, gap <= Int64(Self.maxSilenceFillFrames) {
             encodeSilence(frames: Int(gap))
             return
         }
+        drainSplitter()
         encodePending()
         sink.restart()
         limiter.reset()
@@ -466,11 +530,26 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
             let n = min(remaining, max(Self.encodeChunkFrames - pendingFrames, 0))
             if n == 0 { encodePending(); continue }
             output.ensureCapacity(pendingFrames + n, keeping: pendingFrames)
+            if let splitter {
+                pendingFrames += splitter.process(
+                    elements: nil, bed: nil, frameCount: n, output: output.planes.map { $0 + pendingFrames })
+                remaining -= n
+                if pendingFrames >= Self.encodeChunkFrames { encodePending() }
+                continue
+            }
             for plane in output.planes { (plane + pendingFrames).update(repeating: 0, count: n) }
             pendingFrames += n
             remaining -= n
             if pendingFrames >= Self.encodeChunkFrames { encodePending() }
         }
+    }
+
+    /// The frames the splitter still holds, into `output`: before the encoder restarts somewhere else
+    /// or the input ends, so the audio up to there plays in full.
+    private func drainSplitter() {
+        guard let splitter, splitter.backlog > 0 else { return }
+        output.ensureCapacity(pendingFrames + splitter.backlog, keeping: pendingFrames)
+        pendingFrames += splitter.drain(output: output.planes.map { $0 + pendingFrames })
     }
 
     /// Hand the rendered frames to the encoder's queue. Its packets come back through

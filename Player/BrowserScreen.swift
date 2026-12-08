@@ -73,10 +73,8 @@ struct BrowserScreen: View {
     @FocusState private var focusedHome: LibraryTab?
     @FocusState private var focusedNavigationStyle: NavigationStyle?
     @State private var homeReturnTab: LibraryTab = .favorites
-    @FocusState private var focusedFolderRow: String?
     @State private var connectionsNavigation: [Destination] = []
     private enum NavigationStyle: String, CaseIterable, Identifiable {
-        case tabBar = "Tab Bar"
         case sidebar = "Sidebar"
         case noBar = "No Bar"
 
@@ -90,7 +88,6 @@ struct BrowserScreen: View {
         var id: Self { self }
     }
 
-    private enum FolderScrollAnchor { case heading }
     private enum SettingsDestination: Hashable {
         case developer, navigationStyle, homeScreen, listSort, oledDimming, subtitleSize, testPatterns, statusLight, repeatMode, feedback, licences
     }
@@ -126,8 +123,7 @@ struct BrowserScreen: View {
     @AppStorage(FolderSortOrder.key) private var folderSortOrder = FolderSortOrder.filenameAscending
     @AppStorage("expandFilenameImmediately") private var expandFilenameImmediately = false
     @AppStorage("oledMode") private var oledMode = false
-    @AppStorage("useSidebarInsteadOfTabBar") private var legacyUseSidebar = true
-    @AppStorage("tvNavigationStyle") private var savedNavigationStyle: NavigationStyle?
+    @AppStorage("tvNavigationStyle") private var savedNavigationStyle = ""
     @AppStorage("tvHomeScreenStyle") private var savedHomeScreenStyle = HomeScreenStyle.old
     @AppStorage(MetadataProbeService.throttleBackgroundTasksKey)
     private var throttleBackgroundTasks = MetadataProbeService.throttleBackgroundTasksDefault
@@ -217,7 +213,10 @@ struct BrowserScreen: View {
         #if os(tvOS)
         .onAppear {
             MetadataProbeService.noteThumbnailNavigation()
-            if savedNavigationStyle == nil { savedNavigationStyle = navigationStyle }
+            // Retired Tab Bar values and older installs without a saved style become Sidebar.
+            if NavigationStyle(rawValue: savedNavigationStyle) == nil {
+                savedNavigationStyle = NavigationStyle.sidebar.rawValue
+            }
         }
         .onChange(of: selectedTab) { previousTab, tab in
             MetadataProbeService.noteThumbnailNavigation()
@@ -310,14 +309,11 @@ struct BrowserScreen: View {
     @ViewBuilder private var libraryNavigation: some View {
         #if os(tvOS)
         Group {
-            if navigationStyle == .sidebar {
+            switch navigationStyle {
+            case .sidebar:
                 libraryTabs.tabViewStyle(.sidebarAdaptable)
-            } else if selectedTab == .home, homeScreenStyle == .old {
-                oldHome.defaultFocus($focusedHome, navigationStyle == .noBar ? homeReturnTab : .favorites)
-            } else if navigationStyle == .noBar {
+            case .noBar:
                 barlessLibrary
-            } else {
-                libraryTabs
             }
         }
         .onExitCommand(perform: tabBackAction)
@@ -328,7 +324,7 @@ struct BrowserScreen: View {
 
     #if os(tvOS)
     private var navigationStyle: NavigationStyle {
-        savedNavigationStyle ?? (legacyUseSidebar ? .sidebar : .tabBar)
+        NavigationStyle(rawValue: savedNavigationStyle) ?? .sidebar
     }
 
     private var homeScreenStyle: HomeScreenStyle {
@@ -337,7 +333,7 @@ struct BrowserScreen: View {
 
     @ViewBuilder private var barlessLibrary: some View {
         switch selectedTab {
-        case .home: home
+        case .home: oldHome.defaultFocus($focusedHome, homeReturnTab)
         case .favorites: favoritesTab
         case .watching: watchingTab
         case .connections: connectionsTab
@@ -371,9 +367,7 @@ struct BrowserScreen: View {
     private var libraryTabs: some View {
         TabView(selection: $selectedTab) {
             #if os(tvOS)
-            if navigationStyle == .sidebar || homeScreenStyle == .new {
-                Tab("Home", systemImage: "house", value: .home) { home }
-            }
+            Tab("Home", systemImage: "house", value: .home) { home }
             #endif
             Tab("Favorites", systemImage: "star", value: .favorites) { favoritesTab }
             Tab("Watching", systemImage: "play.rectangle", value: .watching) { watchingTab }
@@ -410,9 +404,7 @@ struct BrowserScreen: View {
                     }
                 }
         }
-        #if os(tvOS)
-        .scrollEdgeEffectHidden(navigationStyle == .tabBar, for: .top)
-        #else
+        #if os(iOS)
         .environment(\.horizontalSizeClass, horizontalSizeClass)
         #endif
     }
@@ -428,7 +420,6 @@ struct BrowserScreen: View {
                         .toolbar(.hidden, for: .navigationBar)
                 }
         }
-        .scrollEdgeEffectHidden(navigationStyle == .tabBar, for: .top)
         #else
         NavigationStack {
             watchingScreen
@@ -453,7 +444,6 @@ struct BrowserScreen: View {
                           isActive: selectedTab == .connections && connectionsNavigation.last == destination)
                 }
         }
-        .scrollEdgeEffectHidden(navigationStyle == .tabBar, for: .top)
         #else
         NavigationStack {
             files(browser: filesBrowser, destination: .files, isActive: selectedTab == .connections)
@@ -473,7 +463,6 @@ struct BrowserScreen: View {
                     tvSettingsDestination(destination)
                 }
         }
-        .scrollEdgeEffectHidden(navigationStyle == .tabBar, for: .top)
         #else
         NavigationStack {
             settings
@@ -666,6 +655,7 @@ struct BrowserScreen: View {
         .focusEffectDisabled()
         .hoverEffectDisabled()
         .focused($focusedHome, equals: destination)
+        .accessibilityIdentifier("home.\(destination)")
     }
     #endif
 
@@ -713,128 +703,113 @@ struct BrowserScreen: View {
                 }
             }
             else {
-                ScrollViewReader { scroll in
-                    List {
-                        #if os(tvOS)
-                        if navigationStyle != .noBar {
-                            folderHeading(for: destination, browser: browser)
-                                .id(FolderScrollAnchor.heading)
-                        }
-                        Button("‹ Parent") { navigateBack(from: destination, browser: browser) }
-                            .browserMediaRowButton()
-                            .accessibilityLabel("Parent folder")
-                        #endif
-                        Group {
-                        #if os(iOS)
-                        Button(atFavoriteRoot(destination, browser: browser) ? "Back to Favorites" : (browser.path.isEmpty ? "Back" : "Parent folder"), systemImage: "chevron.left") { navigateBack(from: destination, browser: browser) }
-                        #endif
-                        if isShareListing {
-                            ForEach(shares, id: \.self) { share in
-                                Button {
-                                    #if os(tvOS)
-                                    browser.openShare(share) {
-                                        connectionsNavigation.append(.folder(browser.folderListing, favorite: nil))
-                                    }
-                                    #else
-                                    browser.openShare(share)
-                                    #endif
-                                } label: {
-                                    #if os(tvOS)
-                                    HStack(spacing: 24) {
-                                        Image(systemName: "externaldrive.connected.to.line.below")
-                                            .frame(width: 64)
-                                        Text(share)
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    #else
-                                    Label(share, systemImage: "externaldrive.connected.to.line.below")
-                                    #endif
-                                }
-                                    .browserDefaultFocus(share == shares.first, in: listingFocus)
-                                    #if os(tvOS)
-                                    .focused($focusedFolderRow, equals: share)
-                                    #endif
-                                    .contextMenu { folderMenu(browser.favoriteShare(share)) }
-                            }
-                            if shares.isEmpty { fileListMessage("No shares found. Reconnect with a share name.") }
-                        } else {
-                            ForEach(entries) { entry in
-                                Button {
-                                    if entry.directory { openDirectory(entry.path, from: destination, browser: browser) }
-                                    else if entry.playable { browser.play(entry, orderedEntries: entries) }
-                                } label: {
-                                    let thumbnailFile = showVideoThumbnails && isActive ? browser.thumbnailFile(for: entry) : nil
-                                    mediaRow(symbol: entry.directory ? "folder" : "film", name: entry.name, progress: entry.progress,
-                                             watched: browser.isWatched(entry, completedKeys: completedKeys),
-                                             thumbnailFile: thumbnailFile, thumbnailModified: entry.modified,
-                                             thumbnailDuration: entry.duration) {
-                                        if !entry.directory { Text(entry.playbackDetails) }
-                                    }
-                                }
-                                    .browserMediaRowButton()
-                                    .task(id: isActive ? browser.metadataTaskID(entry) : nil) {
-                                        if isActive { await browser.loadMetadata(entry) }
-                                    }
-                                    .browserDefaultFocus(entry.id == (firstFocusableEntry ?? entries.first?.id), in: listingFocus)
-                                    #if os(tvOS)
-                                    .focused($focusedFolderRow, equals: entry.id)
-                                    #endif
-                                    .contextMenu {
-                                        if entry.directory { folderMenu(browser.favoriteLocation(path: entry.path)) }
-                                        else {
-                                            if entry.size > 0 {
-                                                Button("Speed test…", systemImage: "speedometer") { speedTestEntry = entry }
-                                            }
-                                            if entry.playable {
-                                                let watched = browser.isWatched(entry, completedKeys: completedKeys)
-                                                if !watched, entry.size > 0 {
-                                                    Button("Mark as Watched", systemImage: "checkmark.circle") {
-                                                        browser.markWatched(entry)
-                                                    }
-                                                }
-                                                Button("Reset Playback", systemImage: "arrow.counterclockwise") {
-                                                    browser.resetPlayback(entry)
-                                                }
-                                                .disabled(entry.progress == nil && !watched)
-                                            }
-                                            if browser.canDeleteFiles { Button("Delete File…", systemImage: "trash", role: .destructive) { fileToDelete = entry } }
-                                        }
-                                    }
-                            }
-                            if entries.isEmpty {
+                List {
+                    #if os(tvOS)
+                    if navigationStyle != .noBar {
+                        folderHeading(for: destination, browser: browser)
+                    }
+                    Button("‹ Parent") { navigateBack(from: destination, browser: browser) }
+                        .browserMediaRowButton()
+                        .accessibilityLabel("Parent folder")
+                    #endif
+                    Group {
+                    #if os(iOS)
+                    Button(atFavoriteRoot(destination, browser: browser) ? "Back to Favorites" : (browser.path.isEmpty ? "Back" : "Parent folder"), systemImage: "chevron.left") { navigateBack(from: destination, browser: browser) }
+                    #endif
+                    if isShareListing {
+                        ForEach(shares, id: \.self) { share in
+                            Button {
                                 #if os(tvOS)
-                                fileListMessage(contents.isEmpty ? "Empty folder" : "No playable media in this folder.")
+                                browser.openShare(share) {
+                                    connectionsNavigation.append(.folder(browser.folderListing, favorite: nil))
+                                }
                                 #else
-                                fileListMessage(browser.entries.isEmpty ? "This folder is empty." : "No playable media in this folder.")
+                                browser.openShare(share)
+                                #endif
+                            } label: {
+                                #if os(tvOS)
+                                HStack(spacing: 24) {
+                                    Image(systemName: "externaldrive.connected.to.line.below")
+                                        .frame(width: 64)
+                                    Text(share)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                #else
+                                Label(share, systemImage: "externaldrive.connected.to.line.below")
                                 #endif
                             }
+                                .browserDefaultFocus(share == shares.first, in: listingFocus)
+                                .contextMenu { folderMenu(browser.favoriteShare(share)) }
                         }
+                        if shares.isEmpty { fileListMessage("No shares found. Reconnect with a share name.") }
+                    } else {
+                        ForEach(entries) { entry in
+                            Button {
+                                if entry.directory { openDirectory(entry.path, from: destination, browser: browser) }
+                                else if entry.playable { browser.play(entry, orderedEntries: entries) }
+                            } label: {
+                                let thumbnailFile = showVideoThumbnails && isActive ? browser.thumbnailFile(for: entry) : nil
+                                mediaRow(symbol: entry.directory ? "folder" : "film", name: entry.name, progress: entry.progress,
+                                         watched: browser.isWatched(entry, completedKeys: completedKeys),
+                                         thumbnailFile: thumbnailFile, thumbnailModified: entry.modified,
+                                         thumbnailDuration: entry.duration) {
+                                    if !entry.directory { FilePlaybackDetails(entry: entry) }
+                                }
+                            }
+                                .browserMediaRowButton()
+                                .task(id: isActive ? browser.metadataTaskID(entry) : nil) {
+                                    if isActive { await browser.loadMetadata(entry) }
+                                }
+                                .browserDefaultFocus(entry.id == (firstFocusableEntry ?? entries.first?.id), in: listingFocus)
+                                .contextMenu {
+                                    if entry.directory { folderMenu(browser.favoriteLocation(path: entry.path)) }
+                                    else {
+                                        if entry.size > 0 {
+                                            Button("Speed test…", systemImage: "speedometer") { speedTestEntry = entry }
+                                        }
+                                        if entry.playable {
+                                            let watched = browser.isWatched(entry, completedKeys: completedKeys)
+                                            if !watched, entry.size > 0 {
+                                                Button("Mark as Watched", systemImage: "checkmark.circle") {
+                                                    browser.markWatched(entry)
+                                                }
+                                            }
+                                            Button("Reset Playback", systemImage: "arrow.counterclockwise") {
+                                                browser.resetPlayback(entry)
+                                            }
+                                            .disabled(entry.progress == nil && !watched)
+                                        }
+                                        if browser.canDeleteFiles { Button("Delete File…", systemImage: "trash", role: .destructive) { fileToDelete = entry } }
+                                    }
+                                }
+                        }
+                        if entries.isEmpty {
+                            #if os(tvOS)
+                            fileListMessage(contents.isEmpty ? "Empty folder" : "No playable media in this folder.")
+                            #else
+                            fileListMessage(browser.entries.isEmpty ? "This folder is empty." : "No playable media in this folder.")
+                            #endif
                         }
                     }
-                    .listStyle(.plain)
-                    .font(listPrimaryFont)
-                    .buttonBorderShape(.roundedRectangle)
-                    .background(Color.browserBackground)
-                    .browserFocusScope(listingFocus)
-                    #if os(tvOS)
-                    .modifier(TVBarlessHeader(enabled: navigationStyle == .noBar) {
-                        folderHeading(for: destination, browser: browser)
-                    })
-                    .toolbar(.hidden, for: .navigationBar)
-                    .onChange(of: focusedFolderRow) { _, row in
-                        guard isActive, navigationStyle == .tabBar, let row else { return }
-                        let firstRow = isShareListing ? shares.first : entries.first?.id
-                        // The heading above the first focusable row must scroll back into view too.
-                        if row == firstRow { scroll.scrollTo(FolderScrollAnchor.heading, anchor: .top) }
                     }
-                    #endif
-                    // A new directory gets a fresh list and its preferred initial focus.
-                    .id([browser.host, browser.share, path, displayAllFiles ? "all" : "media"])
-                    .browserExitCommand(destination == .files ? {
-                        guard !browser.busy, browser.playing == nil else { return }
-                        navigateBack(from: destination, browser: browser)
-                    } : nil)
                 }
+                .listStyle(.plain)
+                .font(listPrimaryFont)
+                .buttonBorderShape(.roundedRectangle)
+                .background(Color.browserBackground)
+                .browserFocusScope(listingFocus)
+                #if os(tvOS)
+                .modifier(TVBarlessHeader(enabled: navigationStyle == .noBar) {
+                    folderHeading(for: destination, browser: browser)
+                })
+                .toolbar(.hidden, for: .navigationBar)
+                #endif
+                // A new directory gets a fresh list and its preferred initial focus.
+                .id([browser.host, browser.share, path, displayAllFiles ? "all" : "media"])
+                .browserExitCommand(destination == .files ? {
+                    guard !browser.busy, browser.playing == nil else { return }
+                    navigateBack(from: destination, browser: browser)
+                } : nil)
             }
         }
         .background(Color.browserBackground.ignoresSafeArea())
@@ -1043,7 +1018,7 @@ struct BrowserScreen: View {
         settingsChoices("Navigation Style") {
             ForEach(NavigationStyle.allCases) { style in
                 Button {
-                    savedNavigationStyle = style
+                    savedNavigationStyle = style.rawValue
                 } label: {
                     HStack {
                         Text(style.rawValue)
