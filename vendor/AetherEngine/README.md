@@ -14,3 +14,5 @@ BoraMin's adapter is Player/AetherMKVPlayback.swift. Existing C/FFmpeg code is l
 BoraMin sets the upstream engine’s maximumSubtitleAdvanceSeconds to zero to avoid the extra speculative reader for subtitle advance. Ordinary software subtitles still use the main demuxer. Upstream can open an auxiliary reader for active negative delay, OCR, or bitmap cue recovery near a seek landing.
 
 Non-VP9 MKV and supported fallback containers use this engine automatically. Native sessions retain AVKit; alternate sessions use the public AetherPlayerSurface. See ../../docs/AetherEngine-playback.md for validation and limitations.
+
+On tvOS, the FFmpeg audio-only host retains a bounded history of buffers accepted by the renderer. BoraMin reads the window at the renderer clock for the spectrum, including audio queued before the visualization opens. The bounded audio preview uses a separate demuxer and decoder with a clone of the custom source reader.

@@ -167,7 +167,7 @@ struct BrowserScreen: View {
         return browser.folderTitle
         #else
         if browser.isShareListing { return "Connections" }
-        return browser.share.isEmpty ? browser.folderTitle : "\(browser.share)\(browser.path.isEmpty ? "" : " / \(browser.path)")"
+        return browser.folderTitle
         #endif
     }
     #if os(tvOS)

@@ -70,8 +70,15 @@ final class TVPlaybackUITests: XCTestCase {
         XCTAssertTrue(thumbnail.waitForExistence(timeout: 5))
         waitForRate("2×", in: scanRate)
 
-        remote.press(.right)
-        waitForRate("3×", in: scanRate)
+        for speed in [4, 8, 16, 32, 64, 2] {
+            remote.press(.right)
+            waitForRate("\(speed)×", in: scanRate)
+        }
+        for speed in [2, 4, 8, 16, 32, 64] {
+            remote.press(.left)
+            waitForRate("\(speed)×", in: scanRate)
+        }
+        XCTAssertEqual(scanRate.label, "Rewind speed")
         remote.press(.playPause)
         XCTAssertTrue(scanRate.waitForNonExistence(timeout: 5))
         XCTAssertFalse(thumbnail.exists)

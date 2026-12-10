@@ -4,6 +4,9 @@ import AetherEngine
 import AVFoundation
 import Combine
 import OSLog
+#if os(tvOS)
+import Accelerate
+#endif
 
 private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, category: "SoftwarePlayback")
 
@@ -20,6 +23,12 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
     private var stopped = false
     private var completed = false
     #if os(tvOS)
+    struct WaveformSeek: Equatable {
+        let id = UUID()
+        let position: Double
+    }
+    @Published private(set) var waveformSeek: WaveformSeek?
+
     @Published private(set) var debugLightOffset = CGPoint.zero
     private var debugLightPlacement = PlaybackStatusLightPlacement()
 
@@ -86,6 +95,9 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         // Leave enough media to resume at the tail and let EOF finish the session.
         let endMargin = engine.isLive ? 0.1 : 0.75
         let target = min(max(0, value), max(0, duration - endMargin))
+        #if os(tvOS)
+        if engine.videoRoute == .audio { waveformSeek = WaveformSeek(position: target) }
+        #endif
         seekTask?.cancel()
         seekTask = Task {
             await engine.seek(to: target)
@@ -196,6 +208,10 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
     @State private var pauseTimerGeneration = 0
     @State private var resumeAfterScrub = false
     @State private var scanRate: Int?
+    // The labels identify scan levels; the rates are video seconds per real second.
+    private static let scanSpeeds: [(label: Int, rate: Double)] = [
+        (2, 24), (4, 96), (8, 192), (16, 384), (32, 768), (64, 1536)
+    ]
     @State private var pendingScanDirection: MoveCommandDirection?
     @State private var lastScrubMove: Date?
     @State private var scrubDirection: MoveCommandDirection?
@@ -205,6 +221,18 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
     }
     @FocusState private var playbackFocus: TVPlaybackFocus?
     @State private var presentedPlaybackMenu: TVPlaybackFocus?
+    private enum Visualization: String {
+        case none, waveform, rainbowSpectrum, rgbStarfield, variableAccentStarfield
+    }
+
+    @AppStorage("tvAudioVisualization") private var visualization = Visualization.none
+
+    private var activeVisualization: Visualization {
+        if engine.audioOnlyTapPlaybackTime == nil && (visualization == .waveform || visualization == .rainbowSpectrum) {
+            return .none
+        }
+        return visualization
+    }
     #endif
     @State private var controlsVisible = true
     @State private var lastInteraction = Date()
@@ -267,6 +295,22 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
                 .contentShape(Rectangle())
                 .onTapGesture { controlsVisible.toggle(); lastInteraction = Date() }
                 #endif
+            #if os(tvOS)
+            if engine.videoRoute == .audio {
+                Group {
+                    switch activeVisualization {
+                    case .none: EmptyView()
+                    case .rgbStarfield: TestPattern.rgbStarfield.display
+                    case .variableAccentStarfield: TestPattern.variableAccentStarfield.display
+                    case .waveform, .rainbowSpectrum:
+                        AudioWaveform(engine: engine, seek: model.waveformSeek, rainbow: activeVisualization == .rainbowSpectrum)
+                    }
+                }
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+            #endif
             PlaybackSubtitleOverlay(media: model.media, controlsVisible: controlsVisible)
                 .allowsHitTesting(false)
             if showDebug {
@@ -314,6 +358,15 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
         .ignoresSafeArea()
+        #if os(iOS)
+        .simultaneousGesture(
+            MagnifyGesture(minimumScaleDelta: 0.08).onEnded { value in
+                guard engine.videoRoute == .software else { return }
+                let gravity: AVLayerVideoGravity = value.magnification > 1 ? .resizeAspectFill : .resizeAspect
+                if engine.videoGravity != gravity { engine.videoGravity = gravity }
+            }
+        )
+        #endif
         .overlay(alignment: .topTrailing) {
             if statusLightMode.shows(model.debugStatusLight) {
                 Circle()
@@ -332,6 +385,9 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         }
         #endif
         .task {
+            #if os(iOS)
+            engine.videoGravity = .resizeAspect
+            #endif
             tracks.bind(player: model.backend.player)
             await model.start()
             while !Task.isCancelled {
@@ -395,10 +451,8 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
             if model.acceptsDirectionalPress { startTVScan(direction) }
         }
         .task(id: scanRate) { [rate = scanRate] in
-            guard let rate else { return }
-            // tvOS scan labels map to these timeline rates in seconds per second.
-            let speeds: [Double] = [24, 48, 96]
-            let speed = speeds[abs(rate) - 2] * Double(rate.signum())
+            guard let rate, let level = Self.scanSpeeds.first(where: { $0.label == abs(rate) }) else { return }
+            let speed = level.rate * Double(rate.signum())
             let start = scrubPosition
             let startedAt = ProcessInfo.processInfo.systemUptime
             while !Task.isCancelled {
@@ -468,7 +522,11 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
             pendingScanDirection = nil
             activity()
             finishTVScrub(commit: false)
-            playbackFocus = tracks.audio.isEmpty ? .subtitles : .audio
+            if engine.videoRoute == .audio {
+                playbackFocus = .visualization
+            } else {
+                playbackFocus = tracks.audio.isEmpty ? .subtitles : .audio
+            }
         case .left, .right:
             model.traceDirectionalInput("Move \(direction)")
             moveTVHorizontally(direction)
@@ -518,8 +576,10 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
     private func changeTVScanSpeed(_ direction: MoveCommandDirection) {
         guard let scanRate else { return }
         let sign = direction == .left ? -1 : 1
-        let speed = abs(scanRate)
-        self.scanRate = sign * (scanRate.signum() == sign && speed < 4 ? speed + 1 : 2)
+        let speeds = Self.scanSpeeds
+        let current = speeds.firstIndex { $0.label == abs(scanRate) } ?? 0
+        let next = scanRate.signum() == sign ? (current + 1) % speeds.count : 0
+        self.scanRate = sign * speeds[next].label
     }
 
     private func moveTVScrub(_ direction: MoveCommandDirection) {
@@ -608,6 +668,29 @@ private let softwareLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, ca
         #endif
         return HStack(spacing: spacing) {
             #if os(tvOS)
+            if engine.videoRoute == .audio {
+                tvMenuButton(.visualization, title: "Visualization", symbol: "sparkles.tv") {
+                    let none = UIAction(title: "None", state: activeVisualization == .none ? .on : .off) { _ in
+                        visualization = .none
+                    }
+                    let patterns: [(TestPattern, Visualization)] = [
+                        (.rgbStarfield, .rgbStarfield), (.variableAccentStarfield, .variableAccentStarfield)
+                    ]
+                    let presets = patterns.map { pattern, option in
+                        UIAction(title: pattern.rawValue, state: activeVisualization == option ? .on : .off) { _ in
+                            visualization = option
+                        }
+                    }
+                    guard engine.audioOnlyTapPlaybackTime != nil else { return [none] + presets }
+                    let waveform = UIAction(title: "Mirrored Spectrum", state: visualization == .waveform ? .on : .off) { _ in
+                        visualization = .waveform
+                    }
+                    let rainbow = UIAction(title: "Mirrored Spectrum - Rainbow", state: visualization == .rainbowSpectrum ? .on : .off) { _ in
+                        visualization = .rainbowSpectrum
+                    }
+                    return [none, waveform, rainbow] + presets
+                }
+            }
             if !tracks.audio.isEmpty {
                 tvMenuButton(.audio, title: "Audio", symbol: "speaker.wave.2") {
                     tracks.trackMenus(includeSubtitles: false).first?.children ?? []
@@ -853,6 +936,119 @@ struct AetherPlainSubtitles: View {
                 .padding(.bottom, controlsVisible ? 160 : 35)
                 .frame(maxWidth: .infinity, alignment: .center)
             }
+        }
+    }
+}
+#endif
+
+#if os(tvOS) && canImport(AetherEngine)
+@MainActor private struct AudioWaveform: View {
+    @ObservedObject var engine: AetherEngine
+    let seek: AetherSoftwareModel.WaveformSeek?
+    let rainbow: Bool
+    @State private var analyzer = SpectrumAnalyzer()
+    @State private var preview: [Float]?
+    @State private var hasRequestedPreview = false
+
+    private var paused: Bool { engine.state == .paused }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: paused)) { _ in
+            let snapshot = engine.state == .seeking ? nil
+                : engine.audioOnlyVisualizationSnapshot(duration: SpectrumAnalyzer.windowDuration)
+            let live = snapshot.flatMap { SpectrumAnalyzer.window(in: $0.buffers, endingAt: $0.end) }
+            let levels = live.map { analyzer.levels(for: $0) } ?? preview
+            Canvas { context, size in
+                let width = size.width * 0.68
+                let spacing = width / Double(SpectrumAnalyzer.bandCount)
+                let barWidth = spacing * 0.72
+                let firstCenter = size.width / 2 - spacing * Double(SpectrumAnalyzer.bandCount - 1) / 2
+                for index in 0..<SpectrumAnalyzer.bandCount {
+                    let level = Double(levels?[index] ?? 0)
+                    let height = max(barWidth, level * size.height * 0.32)
+                    let rect = CGRect(x: firstCenter + spacing * Double(index) - barWidth / 2,
+                                      y: (size.height - height) / 2, width: barWidth, height: height)
+                    let hue = 0.77 * Double(index) / Double(SpectrumAnalyzer.bandCount - 1)
+                    let tint = rainbow ? Color(hue: hue, saturation: 0.78, brightness: 0.92) : Color(white: 0.62)
+                    context.fill(Path(roundedRect: rect, cornerRadius: barWidth * 0.32), with: .color(tint))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        .task(id: seek) {
+            let target = hasRequestedPreview ? seek?.position : nil
+            hasRequestedPreview = true
+            preview = nil
+            guard let result = await engine.audioTapPreview(at: target), !Task.isCancelled else { return }
+            if let window = SpectrumAnalyzer.window(in: result.buffers, endingAt: result.start + SpectrumAnalyzer.windowDuration) {
+                preview = analyzer.levels(for: window)
+            }
+        }
+    }
+}
+
+private final class SpectrumAnalyzer {
+    static let sampleCount = 4096
+    static let sampleRate = 48_000.0
+    static let windowDuration = Double(sampleCount) / sampleRate
+    static let bandCount = 48
+
+    static func window(in blocks: [AudioTapBuffer], endingAt end: Double) -> [Float]? {
+        guard end.isFinite, let last = blocks.last, endTime(of: last) >= end - 0.02 else { return nil }
+        let start = end - SpectrumAnalyzer.windowDuration
+        let rate = SpectrumAnalyzer.sampleRate
+        var result = Array(repeating: Float.zero, count: SpectrumAnalyzer.sampleCount)
+        var copied = 0
+        for block in blocks.reversed() {
+            if endTime(of: block) <= start { break }
+            guard block.sourceTime < end, let channel = block.buffer.floatChannelData?[0] else { continue }
+            let offset = Int(((block.sourceTime - start) * rate).rounded())
+            let first = max(0, -offset)
+            let limit = min(Int(block.buffer.frameLength), result.count - offset)
+            guard first < limit else { continue }
+            for index in first..<limit {
+                let sample = channel[index]
+                result[offset + index] = sample.isFinite ? sample : 0
+            }
+            copied += limit - first
+        }
+        return copied >= 512 ? result : nil
+    }
+
+    private static func endTime(of chunk: AudioTapBuffer) -> Double {
+        chunk.sourceTime + Double(chunk.buffer.frameLength) / sampleRate
+    }
+
+    private let setup = vDSP_DFT_zop_CreateSetup(nil, vDSP_Length(sampleCount), .FORWARD)
+    private let window = (0..<sampleCount).map { index in
+        Float(0.5 - 0.5 * cos(2 * Double.pi * Double(index) / Double(sampleCount - 1)))
+    }
+    private let bandBins: [Range<Int>] = {
+        let edges = (0...bandCount).map { band in
+            let frequency = 45 * pow(16_000.0 / 45, Double(band) / Double(bandCount))
+            return Int((frequency * Double(sampleCount) / sampleRate).rounded())
+        }
+        return zip(edges, edges.dropFirst()).map { lower, upper in lower..<max(lower + 1, upper) }
+    }()
+
+    deinit {
+        if let setup { vDSP_DFT_DestroySetup(setup) }
+    }
+
+    func levels(for samples: [Float]) -> [Float] {
+        guard let setup else { return Array(repeating: 0, count: Self.bandCount) }
+        var real = Array(repeating: Float.zero, count: Self.sampleCount)
+        var imaginary = real
+        let input = vDSP.multiply(samples, window)
+        let zeros = Array(repeating: Float.zero, count: Self.sampleCount)
+        vDSP_DFT_Execute(setup, input, zeros, &real, &imaginary)
+        return bandBins.map { bins in
+            let power = bins.reduce(Float.zero) { peak, bin in
+                max(peak, real[bin] * real[bin] + imaginary[bin] * imaginary[bin])
+            }
+            let magnitude = sqrt(power) * (4 / Float(Self.sampleCount))
+            let decibels = 20 * log10(max(magnitude, 0.0001))
+            return min(1, max(0, (decibels + 65) / 62))
         }
     }
 }

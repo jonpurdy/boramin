@@ -1184,6 +1184,9 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
     private var displayManager: AVDisplayManager?
     private var tracksMenuSubscription: AnyCancellable?
     private var lastTransportMenuState: PlaybackTracks.TransportMenuState?
+    // Restore the commented timing checks and callbacks together if AVKit stops
+    // showing the concrete Settings menu when registered during player setup.
+    // private var transportDidAppear = false
     private var vp9NowPlayingSession: MPNowPlayingSession?
     private var vp9NowPlayingCommands: [(MPRemoteCommand, Any)] = []
     private var requestedVP9Seek: Double?
@@ -1311,14 +1314,16 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
         if let tracks = self.tracks {
             tracksMenuSubscription = tracks.menuChanges.debounce(for: .milliseconds(50), scheduler: RunLoop.main)
                 .sink { [weak self] in self?.refreshTransportMenu() }
-            refreshTransportMenu()
         }
         #endif
+        #endif
+        showsPlaybackControls = true
+        #if os(tvOS)
+        refreshTransportMenu()
         #endif
         if !media.usesSampleBufferVideo {
             // Native assets expose their audible/legible media-selection groups
             // directly to AVKit's built-in audio and subtitle controls.
-            showsPlaybackControls = true
             player?.appliesMediaSelectionCriteriaAutomatically = true
         }
         if media.usesSampleBufferVideo && media.streaming != nil { player?.automaticallyWaitsToMinimizeStalling = false }
@@ -1397,6 +1402,9 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
                     self.onFailure?(item.error?.localizedDescription ?? "Playback failed.")
                 }
                 guard item.status == .readyToPlay, !self.began else { return }
+                // #if os(tvOS)
+                // self.refreshTransportMenu()
+                // #endif
                 playbackLog.notice("BORAMIN_NATIVE ready to play")
                 self.began = true
                 self.startup = Task { @MainActor [weak self] in
@@ -1822,11 +1830,12 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
         }
     }
     #if os(tvOS)
-    private func refreshTransportMenu() {
+    private func refreshTransportMenu(settingsChanged: Bool = false) {
         guard active else { return }
+        // guard transportDidAppear, player?.currentItem?.status == .readyToPlay else { return }
         let state = tracks?.transportMenuState ?? PlaybackTracks.TransportMenuState()
         // Replacing AVKit's menu items can disturb an open menu or its focus.
-        guard state != lastTransportMenuState else { return }
+        guard settingsChanged || state != lastTransportMenuState else { return }
         let subtitleMenuChanged = lastTransportMenuState?.subtitles.isEmpty != state.subtitles.isEmpty
         lastTransportMenuState = state
         let usesAppSubtitleMenu = !state.subtitles.isEmpty
@@ -1837,14 +1846,14 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
         }
         var menus: [UIMenuElement] = []
         if let tracks { menus.append(contentsOf: tracks.trackMenus(includeSubtitles: usesAppSubtitleMenu)) }
-        let settings = UIDeferredMenuElement.uncached { [weak self] complete in
-            guard let self, self.active else { complete([]); return }
-            complete(tvPlaybackSettingsItems(lightOptions: [.displayInline, .singleSelection],
-                                             onRouteChanged: { [weak self] in self?.reopenAfterRouteChange() },
-                                             onDebugSettingsChanged: { [weak self] in self?.updateDebugOverlays() }))
-        }
+        // AVKit needs concrete menu children when it builds the transport bar.
+        let settings = tvPlaybackSettingsItems(
+            onRouteChanged: { [weak self] in self?.reopenAfterRouteChange() },
+            onDebugSettingsChanged: { [weak self] in self?.updateDebugOverlays() },
+            onSettingsChanged: { [weak self] in self?.refreshTransportMenu(settingsChanged: true) }
+        )
         menus.append(UIMenu(title: "Settings", image: UIImage(systemName: "gearshape"),
-                            identifier: UIMenu.Identifier("boramin.settings"), children: [settings]))
+                            identifier: UIMenu.Identifier("boramin.settings"), children: settings))
         transportBarCustomMenuItems = menus
     }
     #endif
@@ -1891,6 +1900,9 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
                 DispatchQueue.main.async {
                     guard let self, self.active else { return }
                     if item.status == .failed { self.onFailure?(item.error?.localizedDescription ?? "Audio track switch failed.") }
+                    // #if os(tvOS)
+                    // if item.status == .readyToPlay { self.refreshTransportMenu() }
+                    // #endif
                 }
             }
             self.tracks?.bind(player: player)
@@ -2118,7 +2130,8 @@ final class NativePlayerController: AVPlayerViewController, AVPlayerViewControll
         requestLandscape()
         #endif
         #if os(tvOS)
-        refreshTransportMenu()
+        // transportDidAppear = true
+        // refreshTransportMenu()
         guard media.usesSampleBufferVideo else { return }
         let info = media.info
         if let format = media.videoFormat {

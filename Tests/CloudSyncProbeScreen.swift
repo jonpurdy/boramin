@@ -65,9 +65,10 @@ struct SyncTestScreen: View {
             let args = CommandLine.arguments
             if let index = args.firstIndex(of: "--run-id"), args.count > index + 1 { runID = args[index + 1] }
             cloud.perform {
-                try await cloud.start()
                 if let index = args.firstIndex(of: "--cloud-action"), args.count > index + 1 {
                     try await cloud.exercise(run: runID, action: args[index + 1])
+                } else {
+                    try await cloud.start()
                 }
             }
         }

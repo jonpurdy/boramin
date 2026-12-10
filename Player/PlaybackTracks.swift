@@ -385,7 +385,13 @@ struct PlaybackSettingsMenu: View, Equatable {
             AVPlayerPreferenceToggle(onChange: onRouteChanged)
             SubtitleSizeMenu()
             Toggle("Show Debug Info", isOn: $showDebug)
+            #if os(iOS)
+            Menu(PlaybackStatusLightMode.title) {
+                PlaybackStatusLightPicker(selection: $statusLightMode)
+            }
+            #else
             PlaybackStatusLightPicker(selection: $statusLightMode)
+            #endif
         } label: {
             Label("Settings", systemImage: "gearshape").labelStyle(.iconOnly)
         }
@@ -438,16 +444,16 @@ struct PlaybackTracksButton: View {
 
 #if os(tvOS)
 enum TVPlaybackFocus: Hashable {
-    case surface, timeline, audio, subtitles, settings
+    case surface, timeline, visualization, audio, subtitles, settings
 
     var isTransportAction: Bool {
-        self == .audio || self == .subtitles || self == .settings
+        self == .visualization || self == .audio || self == .subtitles || self == .settings
     }
 }
 
-@MainActor func tvPlaybackSettingsItems(lightOptions: UIMenu.Options = .singleSelection,
-                                        onRouteChanged: @escaping () -> Void,
-                                        onDebugSettingsChanged: @escaping () -> Void = {}) -> [UIMenuElement] {
+@MainActor func tvPlaybackSettingsItems(onRouteChanged: @escaping () -> Void,
+                                        onDebugSettingsChanged: @escaping () -> Void = {},
+                                        onSettingsChanged: @escaping () -> Void = {}) -> [UIMenuElement] {
     let route = UIAction(title: PlaybackRoute.avPlayerSettingTitle,
                          state: PlaybackRoute.prefersAVPlayer ? .on : .off) { _ in
         PlaybackRoute.prefersAVPlayer.toggle()
@@ -457,6 +463,7 @@ enum TVPlaybackFocus: Hashable {
     let sizes = SubtitleAppearance.sizes.map { size in
         UIAction(title: "\(size)%", state: appearance.scaling.percent == size ? .on : .off) { _ in
             appearance.select(size)
+            onSettingsChanged()
         }
     }
     let subtitleSize = UIMenu(title: SubtitleAppearance.sizeSettingTitle, children: sizes)
@@ -465,11 +472,13 @@ enum TVPlaybackFocus: Hashable {
         let enabled = !UserDefaults.standard.bool(forKey: "showDebugInfo")
         UserDefaults.standard.set(enabled, forKey: "showDebugInfo")
         onDebugSettingsChanged()
+        onSettingsChanged()
     }
     let repeatMode = PlaybackRepeatMode.current
     let repeatChoices = PlaybackRepeatMode.allCases.map { mode in
         UIAction(title: mode.rawValue, state: repeatMode == mode ? .on : .off) { _ in
             PlaybackRepeatMode.current = mode
+            onSettingsChanged()
         }
     }
     let repeatMenu = UIMenu(title: PlaybackRepeatMode.title, options: .singleSelection, children: repeatChoices)
@@ -478,9 +487,10 @@ enum TVPlaybackFocus: Hashable {
         UIAction(title: mode.rawValue, state: lightMode == mode ? .on : .off) { _ in
             PlaybackStatusLightMode.current = mode
             onDebugSettingsChanged()
+            onSettingsChanged()
         }
     }
-    let light = UIMenu(title: PlaybackStatusLightMode.title, options: lightOptions,
+    let light = UIMenu(title: PlaybackStatusLightMode.title, options: .singleSelection,
                        children: lightChoices)
     return [repeatMenu, route, subtitleSize, debug, light]
 }

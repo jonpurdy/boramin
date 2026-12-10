@@ -1,5 +1,6 @@
 import Foundation
 import AVFAudio
+import AetherLibavcodec
 
 /// Opt-in decoded PCM audio tap (#95). See docs/architecture-software.md, "Audio tap".
 extension AetherEngine {
@@ -84,6 +85,93 @@ extension AetherEngine {
     @MainActor
     public var audioTapHasDeliverySource: Bool {
         audioTapController?.hasDeliverySource ?? false
+    }
+
+    /// Renderer position on the same timestamp axis as audio-only tap buffers.
+    /// Nil when the current backend is not the FFmpeg audio-only host.
+    @MainActor
+    public var audioOnlyTapPlaybackTime: Double? {
+        guard playbackBackend == .audio else { return nil }
+        return audioHost?.audioTapPlaybackTime
+    }
+
+    #if os(tvOS)
+    /// Snapshot decoded audio already accepted by the audio-only renderer, at its current clock.
+    @MainActor
+    public func audioOnlyVisualizationSnapshot(duration: Double) -> (end: Double, buffers: [AudioTapBuffer])? {
+        guard playbackBackend == .audio, duration.isFinite, duration > 0, duration <= 0.25 else { return nil }
+        return audioHost?.visualizationSnapshot(duration: duration)
+    }
+    #endif
+
+    /// Decode a short waveform preview on an independent cursor for custom audio-only sources.
+    /// A nil position previews the current renderer position. Buffers use source timestamps.
+    @MainActor
+    public func audioTapPreview(at position: Double? = nil) async -> (start: Double, buffers: [AudioTapBuffer])? {
+        guard playbackBackend == .audio, let host = audioHost,
+              let reader = customReader?.makeIndependentReader() else { return nil }
+        let target = position.map { host.audioTapSourceTime(for: $0) } ?? host.audioTapPlaybackTime ?? 0
+        let hint = customFormatHint
+        let track = activeAudioTrackIndex.flatMap { Int32(exactly: $0) }
+        let cancellation = ProbeCancellation()
+        return await withTaskCancellationHandler {
+            await BlockingWork.detached(priority: .utility) {
+                try? Self.decodeAudioTapPreview(reader: reader, formatHint: hint, track: track,
+                                                target: target, cancellation: cancellation)
+            }.value
+        } onCancel: {
+            cancellation.cancel()
+        }
+    }
+
+    nonisolated private static func decodeAudioTapPreview(
+        reader: IOReader, formatHint: String?, track: Int32?, target: Double,
+        cancellation: ProbeCancellation
+    ) throws -> (start: Double, buffers: [AudioTapBuffer])? {
+        defer { reader.close() }
+        guard target.isFinite else { return nil }
+        let limits = ProbeLimits(maxInputBytes: 2 * 1024 * 1024, maxPackets: 192,
+                                 maxPacketBytes: 256 * 1024, timeBudget: 1.5)
+        let control = try ProbeControl(limits: limits, cancellation: cancellation)
+        let demuxer = Demuxer()
+        demuxer.probeControl = control
+        defer {
+            demuxer.close()
+            control.finish()
+        }
+        try control.check()
+        try demuxer.open(reader: ProbeIOReader(reader: reader, control: control),
+                         formatHint: formatHint, profile: .stillExtraction)
+        let streamIndex = track ?? demuxer.audioStreamIndex
+        guard let stream = demuxer.stream(at: streamIndex) else { return nil }
+        let decoder = AudioDecoder()
+        try decoder.open(stream: stream)
+        if target > 0.15, !demuxer.seek(to: target - 0.15) { return nil }
+
+        let converter = AudioTapPCMConverter()
+        var start = target
+        var buffers: [AudioTapBuffer] = []
+        while let packet = try demuxer.readPacket() {
+            defer { av_packet_free_safe(packet) }
+            guard packet.pointee.stream_index == streamIndex else { continue }
+            for sample in decoder.decode(packet: packet) {
+                for buffer in converter.convert(sample) {
+                    let end = buffer.sourceTime + Double(buffer.buffer.frameLength) / buffer.buffer.format.sampleRate
+                    guard buffer.sourceTime.isFinite, end > target else { continue }
+                    if buffers.isEmpty {
+                        guard buffer.sourceTime < target + 0.25 else { return nil }
+                        start = max(target, buffer.sourceTime)
+                    }
+                    buffers.append(buffer)
+                    if end >= start + 0.10 {
+                        try control.complete()
+                        return (start, buffers)
+                    }
+                }
+            }
+        }
+        try control.complete()
+        return buffers.isEmpty ? nil : (start, buffers)
     }
 
     @MainActor

@@ -17,6 +17,10 @@ struct MacLibraryView: View {
     @State private var favoriteOpen = false
     @State private var favoriteRoot = ""
     @State private var favoriteSelection = Set<String>()
+    @State private var favoriteSort: [KeyPathComparator<MacFavoriteRow>] = []
+    @State private var watchingSort: [KeyPathComparator<MacWatchingRow>] = []
+    @State private var recentlyWatchedSort: [KeyPathComparator<MacWatchingRow>] = []
+    @ObservedObject private var metadataCache = MediaMetadataCache.shared
     @State private var watchingSelection = Set<String>()
     @State private var watching: [WatchingVideo] = []
     @State private var watchingSection: WatchingSection = .current
@@ -111,9 +115,12 @@ struct MacLibraryView: View {
         .onReceive(ICloudSync.browserChanges) { _ in refreshSavedLists() }
     }
     private var favoriteTable: some View {
-        Table(favorites.locations.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }, selection: $favoriteSelection) {
-            TableColumn("Name") { item in Label(item.name, systemImage: "folder") }
-            TableColumn("Location") { item in Text(item.currentLocation) }
+        let rows = favorites.locations.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
+            .map { MacFavoriteRow(id: $0.id, name: $0.name, location: $0.currentLocation) }
+            .sorted(using: favoriteSort)
+        return Table(rows, selection: $favoriteSelection, sortOrder: $favoriteSort) {
+            TableColumn("Name", value: \.name) { row in Label(row.name, systemImage: "folder") }
+            TableColumn("Location", value: \.location)
         }
         .contextMenu(forSelectionType: String.self) { ids in
             if let item = favorites.locations.first(where: { ids.contains($0.id) }) {
@@ -141,20 +148,19 @@ struct MacLibraryView: View {
         .navigationTitle("Watching")
     }
     private var recentlyWatchedTable: some View {
-        Table(recentlyWatched.filter { search.isEmpty || $0.file.name.localizedCaseInsensitiveContains(search) },
-              selection: $recentlyWatchedSelection) {
-            TableColumn("Name") { video in
+        let rows = recentlyWatched.filter { search.isEmpty || $0.file.name.localizedCaseInsensitiveContains(search) }
+            .map { MacWatchingRow(id: $0.id, file: $0.file, duration: $0.duration, date: $0.completedAt) }
+            .sorted(using: recentlyWatchedSort)
+        return Table(rows, selection: $recentlyWatchedSelection, sortOrder: $recentlyWatchedSort) {
+            TableColumn("Name", value: \.name) { row in
                 HStack(spacing: 6) {
                     MacArtworkColumn(browser: library.watchingBrowser, enabled: showVideoThumbnails,
-                                     symbol: "film", file: video.file, duration: video.duration, watched: true)
-                    Text(video.file.name)
+                                     symbol: "film", file: row.file, duration: row.duration, watched: true)
+                    Text(row.name)
                 }
             }
-            TableColumn("Length / Size") { video in
-                WatchingPlaybackDetails(file: video.file, duration: video.duration ?? 0, browser: library.watchingBrowser)
-                    .foregroundStyle(.secondary)
-            }.width(270)
-            TableColumn("Completed") { video in Text(video.completedAt, style: .relative) }.width(130)
+            watchingMetadataColumns
+            TableColumn("Completed", value: \.date) { row in Text(row.date, style: .relative) }.width(130)
         }
         .environment(\.defaultMinListRowHeight, showVideoThumbnails ? 44 : defaultRowHeight)
         .contextMenu(forSelectionType: String.self) { ids in
@@ -172,18 +178,22 @@ struct MacLibraryView: View {
         }
     }
     private var watchingTable: some View {
-        Table(watching.filter { search.isEmpty || ($0.file?.name ?? "").localizedCaseInsensitiveContains(search) }, selection: $watchingSelection) {
-            TableColumn("Name") { item in
+        let rows = watching.filter { search.isEmpty || ($0.file?.name ?? "").localizedCaseInsensitiveContains(search) }
+            .map {
+                MacWatchingRow(id: $0.id, file: $0.file, duration: $0.progress.duration,
+                               date: Date(timeIntervalSince1970: $0.lastSaved), progress: $0.progress)
+            }
+            .sorted(using: watchingSort)
+        return Table(rows, selection: $watchingSelection, sortOrder: $watchingSort) {
+            TableColumn("Name", value: \.name) { row in
                 HStack(alignment: .center, spacing: 6) {
                     MacArtworkColumn(browser: library.watchingBrowser, enabled: showVideoThumbnails,
-                                     symbol: "film", file: item.file, duration: item.progress.duration, progress: item.progress)
-                    Text(item.file?.name ?? "Unavailable video")
+                                     symbol: "film", file: row.file, duration: row.duration, progress: row.progress)
+                    Text(row.name)
                 }
             }
-            TableColumn("Length / Size") { item in
-                if let file = item.file { WatchingPlaybackDetails(file: file, duration: item.progress.duration, browser: library.watchingBrowser).foregroundStyle(.secondary) }
-            }.width(270)
-            TableColumn("Last Saved") { item in Text(Date(timeIntervalSince1970: item.lastSaved), style: .relative) }.width(130)
+            watchingMetadataColumns
+            TableColumn("Last Saved", value: \.date) { row in Text(row.date, style: .relative) }.width(130)
         }
         .environment(\.defaultMinListRowHeight, showVideoThumbnails ? 44 : defaultRowHeight)
         .contextMenu(forSelectionType: String.self) { ids in
@@ -225,6 +235,24 @@ struct MacLibraryView: View {
         let browser = library.favoritesBrowser
         browser.openFavorite(item) { favoriteRoot = item.path; favoriteOpen = true }
     }
+    @TableColumnBuilder<MacWatchingRow, KeyPathComparator<MacWatchingRow>>
+    private var watchingMetadataColumns: some TableColumnContent<MacWatchingRow, KeyPathComparator<MacWatchingRow>> {
+        TableColumn("Codecs", value: \.codecs, comparator: MacOptionalComparator<String>()) { row in
+            if let file = row.file {
+                WatchingPlaybackDetails(file: file, duration: row.duration ?? 0,
+                                         browser: watchingBrowser, codecsOnly: true)
+                    .foregroundStyle(.secondary)
+            }
+        }.width(min: 100, ideal: 135)
+        TableColumn("Duration", value: \.duration, comparator: MacOptionalComparator<Double>()) { row in
+            Text(BrowserEntry.durationText(row.duration) ?? "—").foregroundStyle(.secondary)
+        }.width(80)
+        TableColumn("Size", value: \.size, comparator: MacOptionalComparator<Int64>()) { row in
+            Text(row.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "—")
+                .foregroundStyle(.secondary)
+        }.width(90)
+    }
+
     private func refreshSavedLists() { favorites.reload(); watching = PlaybackPositions.shared.watching(); recentlyWatched = PlaybackPositions.shared.recentlyWatched(); library.files.refreshProgress(); library.favoritesBrowser.refreshProgress() }
 }
 
@@ -244,13 +272,58 @@ private struct MacFilesRoot: View {
     }
 }
 
+private struct MacFavoriteRow: Identifiable {
+    let id: String
+    let name: String
+    let location: String
+}
+
+private struct MacWatchingRow: Identifiable {
+    let id: String
+    let file: PlaybackFile?
+    let duration: Double?
+    let date: Date
+    var progress: PlaybackProgress? = nil
+    var name: String { file?.name ?? "Unavailable video" }
+    var size: Int64? { file?.size }
+    let codecs: String?
+
+    @MainActor init(id: String, file: PlaybackFile?, duration: Double?, date: Date, progress: PlaybackProgress? = nil) {
+        self.id = id
+        self.file = file
+        self.duration = BrowserEntry.durationText(duration) == nil ? nil : duration
+        self.date = date
+        self.progress = progress
+        codecs = file?.listPlaybackEntry(duration: duration ?? 0).codecs?.listText
+    }
+}
+
+private struct MacOptionalComparator<Value: Comparable & Sendable>: SortComparator {
+    var order: SortOrder = .forward
+
+    func compare(_ lhs: Value?, _ rhs: Value?) -> ComparisonResult {
+        switch (lhs, rhs) {
+        case (nil, nil): return .orderedSame
+        case (nil, _): return .orderedDescending
+        case (_, nil): return .orderedAscending
+        case (let lhs?, let rhs?):
+            if lhs == rhs { return .orderedSame }
+            return (lhs < rhs) == (order == .forward) ? .orderedAscending : .orderedDescending
+        }
+    }
+}
+
 private struct MacFileRow: Identifiable {
     let id: String
     let name: String
     let directory: Bool
     let size: Int64
     let entry: BrowserEntry?
+    var codecs: String? { entry?.codecs?.listText }
+    var duration: Double? { entry?.durationText == nil ? nil : entry?.duration ?? entry?.progress?.duration }
+    var fileSize: Int64? { directory ? nil : size }
     var kind: String {
+        if entry == nil { return "SMB Share" }
         if directory { return "Folder" }
         let ext = (name as NSString).pathExtension.uppercased()
         return ext.isEmpty ? "File" : ext + (entry?.playable == true ? " video" : " file")
@@ -292,8 +365,21 @@ private struct MacFilesView: View {
                     Text(row.name)
                 }.lineLimit(1)
             }.width(min: 250, ideal: 440)
-            TableColumn("Kind") { row in Text(row.entry == nil ? "SMB Share" : row.kind).foregroundStyle(.secondary) }.width(100)
-            TableColumn("Size") { row in Text(row.directory ? "—" : (row.entry?.playbackDetails ?? ByteCountFormatter.string(fromByteCount: row.size, countStyle: .file))).foregroundStyle(.secondary).task(id: row.entry.map { browser.metadataTaskID($0) } ?? row.id) { if let entry = row.entry { await browser.loadMetadata(entry) } } }.width(270)
+            TableColumn("Kind", value: \.kind) { row in Text(row.kind).foregroundStyle(.secondary) }.width(100)
+            TableColumn("Codecs", value: \.codecs, comparator: MacOptionalComparator<String>()) { row in
+                Text(row.codecs ?? "—")
+                    .foregroundStyle(.secondary)
+                    .task(id: row.entry.map { browser.metadataTaskID($0) } ?? row.id) {
+                        if let entry = row.entry { await browser.loadMetadata(entry) }
+                    }
+            }.width(min: 100, ideal: 135)
+            TableColumn("Duration", value: \.duration, comparator: MacOptionalComparator<Double>()) { row in
+                Text(row.entry?.durationText ?? "—").foregroundStyle(.secondary)
+            }.width(80)
+            TableColumn("Size", value: \.fileSize, comparator: MacOptionalComparator<Int64>()) { row in
+                Text(row.directory ? "—" : ByteCountFormatter.string(fromByteCount: row.size, countStyle: .file))
+                    .foregroundStyle(.secondary)
+            }.width(90)
         }
         .environment(\.defaultMinListRowHeight, showVideoThumbnails ? 44 : defaultRowHeight)
         .alternatingRowBackgrounds(browser.connectionError != nil && !browser.busy && !browser.connected ? .disabled : .automatic)

@@ -90,6 +90,8 @@ python3 tools/create_project.py
 
 The probe uses the separate `BoraMinSyncProbe-v1` zone and synthetic data. Its delegate skips production sync in probe mode, including background and push handling. Never enter real NAS credentials. The probe uses the current shared app bundle identity; probe-mode data has separate storage/Keychain records. Use a unique run ID and the same iCloud account on test devices; create synthetic records on one device, sync the other, and compare. Never infer Production sync from a Development-only probe.
 
+To test production recovery from a stale change tag, launch the signed Development iOS probe on an iCloud-signed-in device with `--run-id UNIQUE_RUN --cloud-action missing-record-recovery`. The probe uses a unique disposable zone and isolated local preferences. It saves a synthetic playback position, deletes the server record directly, then sends a queued edit without a pre-send fetch to exercise the stale update. A passing run confirms the production recovery path ran, the same record ID holds the new position, the queue is empty, and the disposable zone was removed. Look for `BORAMIN_CLOUD PASS action=missing-record-recovery` in the device log.
+
 Production sync has separate `--icloud-sync-check` and `--icloud-preference-check` diagnostics; the latter deliberately edits a preference and requires restoring it afterward. They are not routine app behavior.
 
 ## CloudKit scheduling regression

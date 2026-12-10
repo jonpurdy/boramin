@@ -136,6 +136,10 @@ private enum CallbackContext {
         let stored = try JSONDecoder().decode(ICloudSync.State.self, from: Data(contentsOf: stateFile))
         let storedOutbox = try outbox()
         precondition(stored.items[advanced.id]?.value == advanced && storedOutbox[advanced.id] == advanced)
+        var older = advanced
+        older.updated.addTimeInterval(-1)
+        older.fields["seconds"] = "10"
+        try await checkConflictRecovery(worker: worker, local: advanced, remote: older)
         let repaired = try await worker.prepareChanges([], state: newest, repair: true)
         repaired.writes.apply(to: defaults)
         precondition(history.progress(for: key)?.seconds == 20 && history.completions()[key] == nil)
@@ -159,6 +163,39 @@ private enum CallbackContext {
         let delta = await capWorker.plan(.init(capDefaults, keys: affected), initial: false, items: [:])
         precondition(delta.values.count == 2 && delta.values.contains { $0.fields["key"] == "key-0" && $0.state == "reset" })
         print("PASS: one-video outbox, completion/reset, eviction, overlapping checkpoint, stale acknowledgement, ordered persistence and interrupted-apply recovery")
+    }
+
+    @MainActor private static func checkConflictRecovery(
+        worker: ICloudSync.Worker, local: ICloudSync.Value, remote: ICloudSync.Value
+    ) async throws {
+        let id = CKRecord.ID(recordName: local.id, zoneID: .init(zoneName: "ConflictTest"))
+        let staleFields = Data([1])
+        let serverFields = Data([2])
+        let state = ICloudSync.State(items: [local.id: .init(value: local, systemFields: staleFields)], pending: [local.id])
+
+        let missing = await worker.prepareConflictRecovery(ids: [id], results: [id: .failure(CKError(.unknownItem))])
+        precondition(missing.error == nil && missing.resolvedIDs == [id] && missing.missingIDs == [id])
+        let recreate = try await worker.prepareChanges(missing.changes, state: state, repair: false)
+        precondition(recreate.pending == [local.id] && recreate.items[local.id]?.value == local)
+        precondition(recreate.items[local.id]?.systemFields == nil)
+        let fresh = try await worker.outgoing(recreate.items[local.id]!, id: id, password: nil)
+        precondition(fresh.recordID == id && fresh.recordChangeTag == nil)
+
+        // Simulate a decoded CloudKit record. Public APIs do not assign server change tags to new records.
+        var found = ICloudSync.Worker.ConflictRecovery()
+        found.add(id, result: .success((.init(value: remote, systemFields: serverFields, password: nil), "server-tag")))
+        precondition(found.error == nil && found.resolvedIDs == [id] && found.changeTags[id] == "server-tag")
+        let retry = try await worker.prepareChanges(found.changes, state: state, repair: false)
+        precondition(retry.pending == [local.id] && retry.items[local.id]?.value == local)
+        precondition(retry.items[local.id]?.systemFields == serverFields)
+
+        let failed = await worker.prepareConflictRecovery(ids: [id], results: [id: .failure(CKError(.networkFailure))])
+        precondition((failed.error as? CKError)?.code == .networkFailure)
+        precondition(failed.resolvedIDs.isEmpty && failed.changes.isEmpty)
+        let deferred = try await worker.prepareChanges(failed.changes, state: state, repair: false)
+        precondition(deferred.pending == [local.id] && deferred.items[local.id]?.value == local)
+        precondition(deferred.items[local.id]?.systemFields == staleFields)
+        print("PASS: missing CloudKit record is recreated, fetched server fields rebase a pending edit, and failed fetch defers retry")
     }
 
 }

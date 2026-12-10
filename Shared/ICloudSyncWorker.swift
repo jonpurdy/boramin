@@ -78,6 +78,44 @@ extension ICloudSync {
             return record
         }
 
+        struct ConflictRecovery {
+            var changes: [RecordChange] = []
+            var resolvedIDs: Set<CKRecord.ID> = []
+            var missingIDs: Set<CKRecord.ID> = []
+            var changeTags: [CKRecord.ID: String] = [:]
+            var error: Error?
+
+            mutating func add(_ id: CKRecord.ID, result: Result<(Incoming, String), Error>) {
+                switch result {
+                case .success(let (record, tag)):
+                    changes.append(.received(record, acknowledgement: false))
+                    changeTags[id] = tag
+                    resolvedIDs.insert(id)
+                case .failure(let failure) where (failure as? CKError)?.code == .unknownItem:
+                    changes.append(.missingConflict(id.recordName))
+                    missingIDs.insert(id)
+                    resolvedIDs.insert(id)
+                case .failure(let failure):
+                    if error == nil { error = failure }
+                }
+            }
+        }
+
+        func prepareConflictRecovery(ids: [CKRecord.ID], results: [CKRecord.ID: Result<CKRecord, Error>]) -> ConflictRecovery {
+            var recovery = ConflictRecovery()
+            for id in ids {
+                let result = Result {
+                    guard let result = results[id] else { throw SyncError(message: "iCloud did not return a conflicting record.") }
+                    let record = try result.get()
+                    guard let tag = record.recordChangeTag else { throw SyncError(message: "An iCloud record is missing its change tag.") }
+                    guard let decoded = try incoming(record) else { throw SyncError(message: "An iCloud record conflict could not be resolved.") }
+                    return (decoded, tag)
+                }
+                recovery.add(id, result: result)
+            }
+            return recovery
+        }
+
         func prepareChanges(_ changes: [RecordChange], state: State, repair: Bool) throws -> RemotePlan {
             var plan = RemotePlan(items: state.items, pending: state.pending)
             var values = repair ? state.items.values.map(\.value) : []
@@ -96,6 +134,9 @@ extension ICloudSync {
                             plan.passwords.append((id, password))
                         }
                     }
+                case .missingConflict(let key):
+                    // Preserve the pending value and recreate it at the same record ID.
+                    if plan.pending.contains(key) { plan.items[key]?.systemFields = nil }
                 case .deleted(let key):
                     if var item = plan.items[key] {
                         item.value.state = item.value.kind == "position" ? "reset" : "deleted"

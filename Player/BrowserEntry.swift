@@ -73,7 +73,10 @@ struct BrowserEntry: Identifiable {
     var codecs: MediaCodecs? = nil
     var displayName: String { progress.map { "\($0.prefix) \(name)" } ?? name }
     var durationText: String? {
-        guard let value = duration ?? progress?.duration, value.isFinite, value > 0, value < Double(Int.max) else { return nil }
+        Self.durationText(duration ?? progress?.duration)
+    }
+    static func durationText(_ duration: Double?) -> String? {
+        guard let value = duration, value.isFinite, value > 0, value < Double(Int.max) else { return nil }
         let seconds = Int(value)
         return seconds >= 3600 ? String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60) : String(format: "%d:%02d", seconds / 60, seconds % 60)
     }

@@ -55,6 +55,10 @@ The local ordinary database/preferences must not contain passwords. Resolve the 
 
 ## Sync behavior
 
+For a save conflict, BoraMin uses the server record from CloudKit’s response when it can decode it. Otherwise it fetches that record by ID before trying to send it again. The same merge rules apply in both cases. If the targeted fetch confirms that the record is missing, BoraMin clears the obsolete change tag and sends any still-pending edit as a new record with the same ID. Other recovery errors leave the local edit queued.
+
+Filter device logs for `BORAMIN_ICLOUD` to diagnose a deferred sync. Failed operations, individual record saves, and zone saves log error domains, codes, and counts. Conflict diagnostics count failed saves, returned server records, and decoded records. For a pending conflict retry, they report whether the outgoing record has a change tag and whether it matches the tag from the conflict response. The diagnostic lines omit record IDs, record values, change tags, and error descriptions.
+
 - Apply local edits immediately and queue uploads durably. Persist local records, per-record CloudKit system metadata, pending operations, and CKSyncEngine state together. The engine does not persist its own state.
 - Fetch on launch/foreground and request a send after important actions. Periodic cloud synchronization is asynchronous, not a guarantee of an immediate device-to-device handoff. Use remote notifications for background change hints and refresh on foreground regardless.
 - Preserve existing 15-second *local* playback checkpoints. Coalesce cloud updates (for example once per minute while playing), and request a send when pausing/exiting/backgrounding, resetting, or completing. App suspension may interrupt an immediate upload, so the pending operation must survive relaunch.

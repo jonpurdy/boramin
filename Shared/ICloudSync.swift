@@ -6,6 +6,15 @@ import Combine
 
 private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, category: "iCloud")
 
+/// Log error types and counts without printing record IDs, payloads, or error descriptions.
+private func cloudErrorCodes(_ errors: [Error]) -> String {
+    let counts = Dictionary(grouping: errors) { error in
+        let error = error as NSError
+        return "\(error.domain):\(error.code)"
+    }.mapValues(\.count)
+    return counts.keys.sorted().map { "\($0) ×\(counts[$0, default: 0])" }.joined(separator: ", ")
+}
+
 /// Shared by the tvOS, iOS and macOS apps. Passwords never enter this store.
 @MainActor final class ICloudSync: ObservableObject, CKSyncEngineDelegate {
     static let shared = ICloudSync()
@@ -57,7 +66,16 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
     private let defaults: UserDefaults
     private let connections: ConnectionPreferences
     private lazy var container = BoraMinIdentity.cloudKitContainer.map { CKContainer(identifier: $0) } ?? CKContainer.default()
-    private let zone = CKRecordZone.ID(zoneName: "BoraMinUserData-v1")
+    private static let userDataZone = CKRecordZone.ID(zoneName: "BoraMinUserData-v1")
+    private let zone: CKRecordZone.ID
+    #if BORAMIN_CLOUD_PROBE
+    private(set) var missingRecordRecoveries = 0
+
+    func sendStaleChangesForProbe() async {
+        precondition(zone != Self.userDataZone && running == nil)
+        await Self.engineTask { [self] in await runSync(fetchFirst: false) }.value
+    }
+    #endif
     private var engine: CKSyncEngine?
     private var state = State()
     private let worker: Worker
@@ -79,10 +97,14 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
     private var started = false
     private var accountBlocked = false
     private var lastFailure: Error?
+    private var unresolvedConflicts: Set<CKRecord.ID> = []
+    private var conflictChangeTags: [CKRecord.ID: String] = [:]
     private var storeFailure: Error?
     private var accountID = ""
 
-    init(defaults: UserDefaults = .standard, worker: Worker = Worker(), connections: ConnectionPreferences? = nil) {
+    init(defaults: UserDefaults = .standard, worker: Worker = Worker(), connections: ConnectionPreferences? = nil,
+         zone: CKRecordZone.ID? = nil) {
+        self.zone = zone ?? Self.userDataZone
         self.defaults = defaults
         self.worker = worker
         self.connections = connections ?? .shared
@@ -123,7 +145,7 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
         queueCaptureWork { await self.restoreCache(owner: owner) }
     }
     private func restoreCache(owner: String) async {
-        let restored = await worker.restore(owner: owner)
+        let restored = await worker.restore(owner: zone == Self.userDataZone ? owner : "")
         guard !accountBlocked else { return }
         file = restored.file
         // First account discovery can overlap an offline edit. Retain its pending
@@ -244,7 +266,7 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
         if enabled { schedule(delay:0,urgent:true) }
     }
     func schedule(delay: Double = 1, urgent: Bool = false) {
-        guard enabled, !accountBlocked else { return }
+        guard enabled, !accountBlocked, zone == Self.userDataZone else { return }
         let deadline = ContinuousClock.now.advanced(by: .seconds(delay))
         if scheduled != nil, !urgent || (scheduledDeadline.map { $0 <= deadline } ?? false) { return }
         scheduledDeadline = deadline
@@ -296,7 +318,7 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
         })
         engine = syncEngine
     }
-    private func runSync() async {
+    private func runSync(fetchFirst: Bool = true) async {
         syncing=true
         defer { syncing=false }
         do {
@@ -305,20 +327,35 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
             try await prepare()
             guard let engine, enabled, !accountBlocked else { return }
             lastFailure=nil
-            try await engine.fetchChanges()
+            if fetchFirst {
+                let scope: CKSyncEngine.FetchChangesOptions.Scope = zone == Self.userDataZone ? .all : .zoneIDs([zone])
+                try await engine.fetchChanges(.init(scope: scope))
+            }
             guard enabled, !accountBlocked else { return }
             // Cached values also repair local preferences after an interrupted apply.
             if repairNeeded {
                 try await applyRecords([], repair: true)
                 repairNeeded = false
             }
+            try await fetchUnresolvedConflicts()
             await drainCaptures()
             enqueue(engine)
             for _ in 0..<4 {
                 guard enabled, !accountBlocked else { return }
-                try await engine.sendChanges()
-                await drainCaptures()
+                do {
+                    let scope: CKSyncEngine.SendChangesOptions.Scope = zone == Self.userDataZone ? .all : .zoneIDs([zone])
+                    try await engine.sendChanges(.init(scope: scope))
+                } catch let error as CKError where error.code == .partialFailure {
+                    if let lastFailure { throw lastFailure }
+                    guard let failures = error.partialErrorsByItemID, !failures.isEmpty,
+                          failures.values.allSatisfy({
+                              let code = ($0 as? CKError)?.code
+                              return code == .serverRecordChanged || code == .unknownItem
+                          }) else { throw error }
+                }
                 if let lastFailure { throw lastFailure }
+                try await fetchUnresolvedConflicts()
+                await drainCaptures()
                 if state.pending.isEmpty { break }
                 enqueue(engine)
             }
@@ -337,9 +374,32 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
         } catch {
             lastFailure=error
             if enabled { status=error.localizedDescription }
-            cloudLog.error("BORAMIN_ICLOUD sync deferred code=\((error as NSError).code)")
+            let details = cloudErrorCodes([error])
+            cloudLog.error("BORAMIN_ICLOUD sync deferred errors=\(details, privacy: .public)")
+            if let partialErrors = (error as? CKError)?.partialErrorsByItemID, !partialErrors.isEmpty {
+                let codes = cloudErrorCodes(Array(partialErrors.values))
+                cloudLog.error("BORAMIN_ICLOUD partial failure errors=\(codes, privacy: .public)")
+            }
             if enabled && !accountBlocked { schedule(delay:60) }
         }
+    }
+    private func fetchUnresolvedConflicts() async throws {
+        unresolvedConflicts = unresolvedConflicts.filter { state.pending.contains($0.recordName) }
+        guard enabled, !accountBlocked, !unresolvedConflicts.isEmpty else { return }
+        let ids = Array(unresolvedConflicts)
+        let results = try await container.privateCloudDatabase.records(for: ids)
+        guard enabled, !accountBlocked else { return }
+        let recovery = await worker.prepareConflictRecovery(ids: ids, results: results)
+        try await applyRecords(recovery.changes)
+        try await persist()
+        #if BORAMIN_CLOUD_PROBE
+        missingRecordRecoveries += recovery.missingIDs.filter { state.pending.contains($0.recordName) }.count
+        #endif
+        unresolvedConflicts.subtract(recovery.resolvedIDs)
+        for (id, tag) in recovery.changeTags { conflictChangeTags[id] = tag }
+        conflictChangeTags = conflictChangeTags.filter { state.pending.contains($0.key.recordName) && !recovery.missingIDs.contains($0.key) }
+        if let error = recovery.error { throw error }
+        guard unresolvedConflicts.isEmpty else { throw SyncError(message: "An iCloud record conflict could not be resolved.") }
     }
     private func enqueue(_ engine: CKSyncEngine) {
         engine.state.add(pendingRecordZoneChanges:state.pending.map { .saveRecord(recordID($0)) })
@@ -354,7 +414,11 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
         guard let item = state.items[key] else { return nil }
         let password = item.value.kind == "server" && item.value.state != "deleted"
             ? connections.password(connectionID: item.value.fields["id"]) : nil
-        return try await worker.outgoing(item, id: recordID(key), password: password)
+        let record = try await worker.outgoing(item, id: recordID(key), password: password)
+        if let serverTag = conflictChangeTags[record.recordID] {
+            cloudLog.error("BORAMIN_ICLOUD conflict retry tagged=\(record.recordChangeTag != nil) matchesServerTag=\(record.recordChangeTag == serverTag)")
+        }
+        return record
     }
     enum MergeAction { case keepLocal, acknowledge, apply }
     nonisolated static func mergeAction(local: Value?, pending: Bool, remote: Value, acknowledging: Bool) -> MergeAction {
@@ -373,6 +437,7 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
     enum RecordChange {
         case received(Incoming, acknowledgement: Bool)
         case deleted(String)
+        case missingConflict(String)
     }
 
     func drainCaptures() async {
@@ -461,17 +526,43 @@ private let cloudLog = Logger(subsystem: BoraMinIdentity.bundleIdentifier, categ
                 if let error = incoming.error { throw error }
             case .sentRecordZoneChanges(let event):
                 guard !event.savedRecords.isEmpty || !event.failedRecordSaves.isEmpty else { return }
+                let conflictFailures = event.failedRecordSaves.filter { $0.error.code == .serverRecordChanged }
+                let serverRecords = conflictFailures.compactMap { failure -> CKRecord? in
+                    guard let record = failure.error.serverRecord, record.recordID == failure.record.recordID,
+                          record.recordChangeTag != nil else { return nil }
+                    return record
+                }
+                unresolvedConflicts.formUnion(conflictFailures.map { $0.record.recordID })
                 let saved = await worker.decode(event.savedRecords, acknowledging: true)
-                let conflicts = await worker.decode(event.failedRecordSaves.compactMap { $0.error.code == .serverRecordChanged ? $0.error.serverRecord : nil }, acknowledging: false)
+                let conflicts = await worker.decode(serverRecords, acknowledging: false)
+                if !event.failedRecordSaves.isEmpty {
+                    let codes = cloudErrorCodes(event.failedRecordSaves.map(\.error))
+                    cloudLog.error("BORAMIN_ICLOUD record save errors=\(codes, privacy: .public) conflicts=\(conflictFailures.count) serverRecords=\(serverRecords.count) decoded=\(conflicts.changes.count)")
+                }
+                for record in event.savedRecords { conflictChangeTags.removeValue(forKey: record.recordID) }
+                for record in serverRecords { conflictChangeTags[record.recordID] = record.recordChangeTag }
                 try await applyRecords(saved.changes + conflicts.changes)
+                conflictChangeTags = conflictChangeTags.filter { state.pending.contains($0.key.recordName) }
+                for case .received(let incoming, _) in conflicts.changes {
+                    unresolvedConflicts.remove(recordID(incoming.value.id))
+                }
                 for failure in event.failedRecordSaves {
-                    if failure.error.code == .serverRecordChanged, failure.error.serverRecord != nil { continue }
+                    if failure.error.code == .serverRecordChanged { continue }
+                    if failure.error.code == .unknownItem, failure.record.recordChangeTag != nil {
+                        unresolvedConflicts.insert(failure.record.recordID)
+                        continue
+                    }
                     if failure.error.code == .zoneNotFound { syncEngine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zone))]) }
                     else { lastFailure = failure.error }
                 }
                 try await persist()
-                if let error = saved.error ?? conflicts.error { throw error }
-            case .sentDatabaseChanges(let event): if let failure=event.failedZoneSaves.first { lastFailure=failure.error }
+                if let error = saved.error { throw error }
+            case .sentDatabaseChanges(let event):
+                if let failure = event.failedZoneSaves.first {
+                    let codes = cloudErrorCodes(event.failedZoneSaves.map(\.error))
+                    cloudLog.error("BORAMIN_ICLOUD zone save errors=\(codes, privacy: .public)")
+                    lastFailure = failure.error
+                }
             default: break
             }
         } catch { lastFailure=error; repairNeeded=true }

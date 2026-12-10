@@ -285,7 +285,57 @@ import Security
     private func require(_ condition: Bool, _ message: String) throws {
         guard condition else { throw ProbeError(message: message) }
     }
+    private func exerciseMissingRecordRecovery() async throws {
+        let namespace = "BoraMinMissingRecordProbe-" + UUID().uuidString
+        let zone = CKRecordZone.ID(zoneName: namespace)
+        guard let defaults = UserDefaults(suiteName: namespace) else {
+            throw ProbeError(message: "Could not open isolated test preferences.")
+        }
+        defer { defaults.removePersistentDomain(forName: namespace) }
+        let database = container.privateCloudDatabase
+        let connections = ConnectionPreferences(defaults: defaults, service: namespace)
+        let sync = ICloudSync(defaults: defaults, worker: .init(suite: namespace), connections: connections, zone: zone)
+        let positions = PlaybackPositions(defaults: defaults)
+        let key = "probe-movie"
+        let id = CKRecord.ID(recordName: ICloudSync.id("position", key), zoneID: zone)
+
+        do {
+            positions.save(20, duration: 120, for: key)
+            await sync.synchronize()
+            try require(sync.pendingCount == 0 && sync.status == "Up to date", "Initial production sync failed: \(sync.status)")
+            let initial = try await database.record(for: id)
+            try require(initial.recordChangeTag != nil, "Seed record has no server change tag.")
+            _ = try await database.deleteRecord(withID: id)
+
+            positions.save(90, duration: 120, for: key)
+            // Suppress only the pre-send fetch so the server sees the stale update.
+            await sync.sendStaleChangesForProbe()
+            try require(sync.missingRecordRecoveries == 1, "Production sync did not exercise missing-record recovery.")
+            try require(sync.pendingCount == 0 && sync.status == "Up to date", "Recovery sync failed: \(sync.status)")
+            let recreated = try await database.record(for: id)
+            guard let payload = recreated.encryptedValues["payload"] as? Data else {
+                throw ProbeError(message: "Recreated record has no payload.")
+            }
+            let value = try JSONDecoder().decode(ICloudSync.Value.self, from: payload)
+            try require(value.id == id.recordName && value.fields["seconds"].flatMap(Double.init) == 90,
+                        "Recreated record did not contain the queued playback position.")
+        } catch {
+            sync.setEnabled(false)
+            do { _ = try await database.deleteRecordZone(withID: zone) }
+            catch let cleanupError as CKError where cleanupError.code == .zoneNotFound { }
+            catch { note("Test zone cleanup failed for \(namespace).") }
+            throw error
+        }
+        sync.setEnabled(false)
+        _ = try await database.deleteRecordZone(withID: zone)
+    }
+
     func exercise(run: String, action: String) async throws {
+        if action == "missing-record-recovery" {
+            try await exerciseMissingRecordRecovery()
+            note("PASS action=\(action) run=\(run)")
+            return
+        }
         try await start()
         switch action {
         case "seed":

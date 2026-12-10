@@ -58,6 +58,68 @@ final class AudioPlaybackHost {
     nonisolated(unsafe) private var _isPlaying: Bool = false
     nonisolated(unsafe) private var _stopRequested: Bool = false
 
+    #if os(tvOS)
+    // Retain references to the renderer's accepted buffers so a newly opened visualizer
+    // can read audio already queued ahead. The demux thread never converts these samples.
+    private struct VisualizationBuffer {
+        let sample: CMSampleBuffer
+        let start: Double
+        let end: Double
+        let bytes: Int
+    }
+    nonisolated(unsafe) private var visualizationBuffers: [VisualizationBuffer] = []
+    nonisolated(unsafe) private var visualizationBytes = 0
+    private var convertedVisualizationBuffers: [(CMSampleBuffer, [AudioTapBuffer])] = []
+    private var visualizationConverter = AudioTapPCMConverter()
+    private var visualizationGeneration: UInt64?
+
+    var audioTapPlaybackTime: Double? { audioOutput?.currentTimeSeconds }
+
+    nonisolated private func rememberVisualizationAudio(_ sample: CMSampleBuffer, generation: UInt64) {
+        let start = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+        let end = start + CMSampleBufferGetDuration(sample).seconds
+        guard start.isFinite, end.isFinite, end > start else { return }
+        let bytes = CMSampleBufferGetTotalSampleSize(sample)
+        flagsLock.withLock {
+            guard generation == _seekGeneration, !_stopRequested else { return }
+            visualizationBuffers.append(.init(sample: sample, start: start, end: end, bytes: bytes))
+            visualizationBytes += bytes
+            while let first = visualizationBuffers.first,
+                  first.end < end - 10 || visualizationBytes > 32 * 1024 * 1024 || visualizationBuffers.count > 1024 {
+                visualizationBytes -= visualizationBuffers.removeFirst().bytes
+            }
+        }
+    }
+
+    func visualizationSnapshot(duration: Double) -> (end: Double, buffers: [AudioTapBuffer])? {
+        guard let end = audioTapPlaybackTime, end.isFinite else { return nil }
+        let start = end - duration
+        let (generation, samples) = flagsLock.withLock {
+            let overlapping = visualizationBuffers.reversed()
+                .prefix { $0.end > start }
+                .filter { $0.start < end }
+            return (_seekGeneration, overlapping.reversed().map(\.sample))
+        }
+        if visualizationGeneration != generation {
+            visualizationGeneration = generation
+            visualizationConverter = AudioTapPCMConverter()
+            convertedVisualizationBuffers.removeAll()
+        }
+        // At most the overlapping buffers stay converted, even while paused.
+        convertedVisualizationBuffers = samples.map { sample in
+            if let cached = convertedVisualizationBuffers.first(where: { $0.0 === sample }) { return cached }
+            return (sample, visualizationConverter.convert(sample))
+        }
+        return (end, convertedVisualizationBuffers.flatMap { $0.1 })
+    }
+    #else
+    var audioTapPlaybackTime: Double? { audioOutput?.currentTimeSeconds }
+    #endif
+
+    func audioTapSourceTime(for position: Double) -> Double {
+        SWClockAnchorPolicy.sourceSeconds(forSession: position, sessionZeroSeconds: sessionZeroSeconds)
+    }
+
     /// Demux thread waits on this while paused so it doesn't busy-loop stacking up packets.
     private let demuxCondition = NSCondition()
 
@@ -136,7 +198,13 @@ final class AudioPlaybackHost {
 
     /// Sync hop for seek(to:): NSLock is unavailable directly from async contexts.
     nonisolated private func bumpSeekGeneration() {
-        flagsLock.lock(); _seekGeneration &+= 1; flagsLock.unlock()
+        flagsLock.withLock {
+            _seekGeneration &+= 1
+            #if os(tvOS)
+            visualizationBuffers.removeAll(keepingCapacity: true)
+            visualizationBytes = 0
+            #endif
+        }
     }
 
     nonisolated var isPlaying: Bool {
@@ -482,6 +550,11 @@ final class AudioPlaybackHost {
                 armClock: setClockArmed,
                 onClockAnchored: onClockAnchored,
                 seekGeneration: getSeekGeneration,
+                onAcceptedAudio: { [weak self] sample, generation in
+                    #if os(tvOS)
+                    self?.rememberVisualizationAudio(sample, generation: generation)
+                    #endif
+                },
                 onError: onError,
                 onEnd: onEnd
             )
@@ -528,6 +601,7 @@ final class AudioPlaybackHost {
         armClock: @Sendable () -> Void,
         onClockAnchored: @Sendable (Double) -> Void,
         seekGeneration: @Sendable () -> UInt64,
+        onAcceptedAudio: @Sendable (CMSampleBuffer, UInt64) -> Void,
         onError: @Sendable (String, PlaybackErrorKind?) -> Void,
         onEnd: @Sendable (UInt64, Double) -> Void
     ) {
@@ -545,7 +619,6 @@ final class AudioPlaybackHost {
         // difference is seconds queued ahead.
         var lastEnqueuedEnd: Double = 0
         var seenSeekGeneration = seekGeneration()
-
         func demuxIteration() -> Bool {
             if !isPlaying() {
                 condition.lock()
@@ -608,6 +681,7 @@ final class AudioPlaybackHost {
                             tailAccepted = false
                             break
                         }
+                        onAcceptedAudio(buf, seenSeekGeneration)
                     }
                     if tailAccepted, let last = tail.last {
                         let end = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(last))
@@ -662,6 +736,7 @@ final class AudioPlaybackHost {
                         av_packet_free_safe(packet)
                         return true
                     }
+                    onAcceptedAudio(buf, seenSeekGeneration)
                 }
                 if let last = buffers.last {
                     let end = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(last))

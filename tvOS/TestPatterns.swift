@@ -1,6 +1,6 @@
 import SwiftUI
 
-private enum TestPattern: String, CaseIterable, Identifiable {
+enum TestPattern: String, CaseIterable, Identifiable {
     case gray50 = "50% Gray"
     case rgbStarfield = "Starfield 0.005% · RGB + White"
     case variableAccentStarfield = "Starfield 0.005% · White with Colored Accents · Variable Brightness"

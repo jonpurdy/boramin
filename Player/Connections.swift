@@ -581,7 +581,7 @@ extension PlaybackFile {
 }
 
 extension PlaybackFile {
-    @MainActor fileprivate func listPlaybackEntry(duration: Double) -> BrowserEntry {
+    @MainActor func listPlaybackEntry(duration: Double) -> BrowserEntry {
         let key = MediaMetadataCache.key(server: URL(string: server)!, connectionID: connectionID, share: share, path: path, size: size)
         // Watching probes only visible uncached rows, then reuses this device-local metadata.
         let record = MediaMetadataCache.shared.value(for: key)
@@ -635,10 +635,19 @@ struct WatchingPlaybackDetails: View {
     let duration: Double
     @ObservedObject var browser: Browser
     @ObservedObject private var cache = MediaMetadataCache.shared
+    var codecsOnly = false
+
     var body: some View {
-        FilePlaybackDetails(entry: file.listPlaybackEntry(duration: duration))
-            .task(id: file.key + (file.connectionID ?? "") + (browser.busy || browser.playing != nil ? "suspended" : "visible")) {
-                await browser.loadWatchingMetadata(file)
+        let entry = file.listPlaybackEntry(duration: duration)
+        Group {
+            if codecsOnly {
+                Text(entry.codecs?.listText ?? "—")
+            } else {
+                FilePlaybackDetails(entry: entry)
             }
+        }
+        .task(id: file.key + (file.connectionID ?? "") + (browser.busy || browser.playing != nil ? "suspended" : "visible")) {
+            await browser.loadWatchingMetadata(file)
+        }
     }
 }
